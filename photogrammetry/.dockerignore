@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!engine.py
+!server.py
+!test_atlas.py
+!static/
+!static/*.html
+!static/*.js
+!static/*.css
+static/deck.min.js

@@ -1,0 +1,19 @@
+services:
+  atlas:
+    image: field-atlas:1
+    pull_policy: never
+    build: .
+    init: true
+    environment:
+      ATLAS_WORKERS: "${ATLAS_WORKERS:-6}"
+    ports:
+      - "127.0.0.1:8732:8732"
+    volumes:
+      - ./projects:/data
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8732/api', timeout=5).read()"]
+      interval: 10s
+      timeout: 6s
+      retries: 6

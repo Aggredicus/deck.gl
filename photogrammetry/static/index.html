@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Field Atlas · Property mapping</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/deck.min.js"></script>
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 40 40" width="38" aria-hidden="true">
+          <path d="M2 14 20 4l18 10-18 10z" fill="#dcf599" />
+          <path
+            d="m2 21 18 10 18-10M2 28l18 10 18-10"
+            stroke="#dcf599"
+            stroke-width="3"
+            fill="none"
+          /></svg
+        >Field Atlas
+      </div>
+      <nav>
+        <select id="history" aria-label="Open survey">
+          <option value="">New survey</option></select
+        ><button id="new">+ New survey</button>
+      </nav>
+    </header>
+    <main>
+      <div class="intro">
+        <div>
+          <p class="eyebrow">PROPERTY MAPPING</p>
+          <h1 id="title">New survey</h1>
+        </div>
+        <span class="chip" id="storage">Local processing</span>
+      </div>
+      <div id="error" role="alert" hidden></div>
+      <div class="workspace">
+        <section class="card controls">
+          <h2>Flight photos</h2>
+          <div id="setup">
+            <label
+              >Survey name<input id="name" maxlength="80" placeholder="e.g. North orchard"
+            /></label>
+            <input type="file" id="photos" multiple accept=".jpg,.jpeg" hidden />
+            <button id="import">
+              <svg
+                width="27"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                aria-hidden="true"
+              >
+                <path d="M4 15v5h16v-5M12 16V3m-6 6 6-6 6 6" /></svg
+              ><strong>Choose photos</strong><small>or drop original JPEGs here</small>
+            </button>
+          </div>
+          <div id="counts" hidden></div>
+          <p id="upload" role="status"></p>
+          <div id="checks"></div>
+          <hr />
+          <h2>Processing</h2>
+          <label class="mode"
+            ><input type="radio" name="mode" value="quick" checked /><span
+              ><b>Quick orthophoto</b><small>4 cm target · sparse reconstruction</small></span
+            ></label
+          >
+          <label class="mode"
+            ><input type="radio" name="mode" value="full" /><span
+              ><b>Full survey</b
+              ><small
+                >2 cm target · map, dense cloud, textured model and surface heights</small
+              ></span
+            ></label
+          >
+          <button class="primary" id="run" disabled>Build orthophoto</button>
+          <p id="phase" role="status"></p>
+          <details id="logs" hidden>
+            <summary>Processing log</summary>
+            <pre id="log"></pre>
+          </details>
+          <div id="outputs"></div>
+        </section>
+        <div class="right">
+          <section class="card map">
+            <div class="bar">
+              <h2 id="mapTitle">Capture grid</h2>
+              <div id="tools" hidden>
+                <label><input id="markers" type="checkbox" checked /> Photos</label
+                ><button id="fit">Fit view</button>
+              </div>
+              <span id="sample">Spacing guide</span>
+            </div>
+            <div id="panel">
+              <svg
+                id="diagram"
+                viewBox="0 0 650 342"
+                aria-label="Illustrative capture spacing"
+              ></svg>
+              <div id="map" hidden></div>
+              <img id="fallback" hidden alt="Orthophoto preview" />
+              <div id="legend">Illustration only · Flat ground</div>
+            </div>
+            <div id="stats"></div>
+          </section>
+          <section class="card planner">
+            <div class="bar">
+              <h2>Grid calculator</h2>
+              <span>Mini 3 · landscape 4:3</span>
+            </div>
+            <div class="fields">
+              <label
+                >Height AGL (m)<input id="height" type="number" min="1" max="500" value="32"
+              /></label>
+              <label
+                >Front overlap (%)<input id="front" type="number" min="50" max="95" value="80"
+              /></label>
+              <label
+                >Side overlap (%)<input id="side" type="number" min="50" max="95" value="75"
+              /></label>
+              <label
+                >Diagonal FOV (°)<input
+                  id="angle"
+                  type="number"
+                  min="15"
+                  max="150"
+                  step="0.1"
+                  value="82.1"
+              /></label>
+            </div>
+            <p id="estimate"></p>
+            <small
+              >Assumes a straight-down camera over flat terrain. Trees, slopes and wind can reduce
+              overlap. Check clearance independently. This guide does not control the drone.</small
+            >
+          </section>
+        </div>
+      </div>
+      <footer>
+        Field Atlas &nbsp; / &nbsp; deck.gl + OpenDroneMap &nbsp; · &nbsp; Photos and results stay
+        in the local projects folder.
+      </footer>
+    </main>
+  </body>
+</html>
