@@ -107,7 +107,7 @@ async function show(mode) {
       ],
       {padding: 21, maxZoom: 22}
     );
-    const cloudZoom = Math.log2(Math.min(width / 160, height / 124));
+    const cloudZoom = Math.log2(Math.min(width / 175, height / 145));
     viewer = new deck.Deck({
       parent: byId('map'),
       controller: cloud ? true : {dragRotate: false, touchRotate: false},
