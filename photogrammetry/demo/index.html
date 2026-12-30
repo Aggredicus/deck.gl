@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Explore a real drone orthophoto and 3D point cloud, then plan the spacing for your next property flight."
+    />
+    <title>Field Atlas · Brighton Beach</title>
+    <link rel="stylesheet" href="demo.css" />
+    <script defer src="deck.min.js"></script>
+    <script defer src="demo.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap nav">
+        <div class="brand">
+          <svg viewBox="0 0 40 40" width="35" aria-hidden="true">
+            <path d="M2 14 20 4l18 10-18 10z" fill="#dcf599" />
+            <path
+              d="m2 21 18 10 18-10M2 28l18 10 18-10"
+              stroke="#dcf599"
+              stroke-width="3"
+              fill="none"
+            /></svg
+          >Field Atlas
+        </div>
+        <nav>
+          <a href="https://github.com/Aggredicus/deck.gl">GitHub ↗</a
+          ><a class="cta" href="Field-Atlas.zip" download>Get local app ↓</a>
+        </nav>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="intro">
+        <div>
+          <p class="over">SAMPLE SURVEY &nbsp; / &nbsp; DULUTH, MINNESOTA</p>
+          <h1>Brighton Beach</h1>
+        </div>
+        <p class="info">
+          Explore an 18-photo reconstruction.
+          <a
+            href="https://github.com/Aggredicus/deck.gl/tree/master/photogrammetry#start-on-windows"
+            >Run Field Atlas locally</a
+          >
+          to process your own photos.
+        </p>
+      </div>
+      <div class="layout">
+        <section class="card survey" aria-label="Survey viewer">
+          <div class="tools">
+            <div class="switch">
+              <button id="ortho" aria-pressed="true">Orthophoto</button
+              ><button id="cloud" aria-pressed="false">3D point cloud</button>
+            </div>
+            <button id="fit" aria-label="Reset view">↺ Reset</button>
+          </div>
+          <div class="scene" id="scene">
+            <img
+              id="poster"
+              src="brighton.webp"
+              alt="Orthophoto of wooded lakefront, parking area and paths at Brighton Beach"
+            />
+            <div id="map"></div>
+            <div class="north" id="north">
+              <b>N</b
+              ><svg width="19" height="22" viewBox="0 0 20 24" aria-hidden="true">
+                <path d="M10 0 0 24l10-6z" fill="white" />
+                <path d="M10 0v18l10 6z" fill="#9aac9f" />
+              </svg>
+            </div>
+            <label id="overlay"><input type="checkbox" id="pins" /> Photo positions</label>
+            <div id="hint" role="status">Drag to pan · Scroll or pinch to zoom</div>
+          </div>
+          <div class="stats">
+            <div><b>18 / 18</b>Photos aligned</div>
+            <div><b>2 cm/px</b>Orthophoto</div>
+            <div><b>1,451,760</b>Cloud points</div>
+          </div>
+        </section>
+        <aside class="card">
+          <p class="over">NEXT FLIGHT</p>
+          <h2>Grid calculator</h2>
+          <p class="sub">DJI Mini 3 · Landscape 4:3 · Nadir</p>
+          <div class="calc">
+            <label for="height">Height above ground <output id="heightOut">32 m</output></label>
+            <input type="range" id="height" min="10" max="120" value="32" />
+            <label for="front">Front overlap <output id="frontOut">80%</output></label>
+            <input type="range" id="front" min="60" max="95" value="80" />
+            <label for="side">Side overlap <output id="sideOut">75%</output></label>
+            <input type="range" id="side" min="60" max="95" value="75" />
+          </div>
+          <div class="result" aria-live="polite">
+            <div><b id="step">6.7 m</b>Between photos</div>
+            <div><b id="lane">11.1 m</b>Between passes</div>
+          </div>
+          <p id="speed"></p>
+          <button id="defaults">Restore 32 m preset</button>
+          <p class="sub note">
+            Assumes flat terrain and an 82.1° diagonal field of view. Check obstacles and clearance
+            separately. The calculator does not control your drone.
+          </p>
+        </aside>
+      </div>
+      <footer>
+        <span
+          >Sample imagery © 2017
+          <a href="https://github.com/pierotofy/drone_dataset_brighton_beach">Piero Toffanin</a> ·
+          <a href="DATA-LICENSE.txt">License</a></span
+        ><span
+          >Built with <a href="DECK-LICENSE.txt">deck.gl</a> and OpenDroneMap ·
+          <a href="https://github.com/Aggredicus/deck.gl/actions/workflows/field-atlas.yml"
+            >GitHub Actions ↗</a
+          ></span
+        >
+      </footer>
+    </main>
+  </body>
+</html>

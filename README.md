@@ -1,112 +1,33 @@
-<p align="right">
-  <a href="https://npmjs.org/package/deck.gl">
-    <img src="https://img.shields.io/npm/v/deck.gl.svg?style=flat-square" alt="version" />
-  </a>
-  <a href="https://github.com/visgl/deck.gl/actions?query=workflow%3Atest+branch%3Amaster">
-    <img src="https://github.com/visgl/deck.gl/workflows/test/badge.svg?branch=master" alt="build" />
-  </a>
-  <a href="https://npmjs.org/package/deck.gl">
-    <img src="https://img.shields.io/npm/dm/@deck.gl/core.svg?style=flat-square" alt="downloads" />
-  </a>
-  <a href='https://coveralls.io/github/visgl/deck.gl?branch=master'>
-    <img src='https://img.shields.io/coveralls/visgl/deck.gl.svg?style=flat-square' alt='Coverage Status' />
-  </a>
-</p>
+# Field Atlas
 
-<h1 align="center">deck.gl | <a href="https://deck.gl">Website</a></h1>
+**[Open the interactive demo](https://aggredicus.github.io/deck.gl/)** · [Run locally](photogrammetry/README.md) · [GitHub Actions](https://github.com/Aggredicus/deck.gl/actions/workflows/field-atlas.yml)
 
-<h5 align="center"> GPU-powered, highly performant large-scale data visualization</h5>
+Turn overlapping drone photos into a georeferenced property map, a dense point cloud and a textured 3D model. Field Atlas runs OpenDroneMap on your computer and uses deck.gl to display the results.
 
-[![docs](http://i.imgur.com/mvfvgf0.jpg)](https://visgl.github.io/deck.gl)
+[![Deploy Field Atlas](https://github.com/Aggredicus/deck.gl/actions/workflows/field-atlas.yml/badge.svg?branch=master)](https://github.com/Aggredicus/deck.gl/actions/workflows/field-atlas.yml)
 
+## Try a real flight
 
-deck.gl is designed to simplify high-performance, WebGL2/WebGPU based visualization of large data sets. Users can quickly get impressive visual results with minimal effort by composing existing layers, or leverage deck.gl's extensible architecture to address custom needs.
+The [Brighton Beach demo](https://aggredicus.github.io/deck.gl/) lets you explore the orthophoto, show the 18 camera positions, rotate a 3D point sample and calculate grid spacing for a new flight. The public demo has no photo upload. Use the local app for your own property.
 
-deck.gl maps **data** (usually an array of JSON objects) into a stack of visual **layers** - e.g. icons, polygons, texts; and look at them with **views**: e.g. map, first-person, orthographic.
+[![Brighton Beach orthophoto from 18 drone photographs](photogrammetry/demo/brighton.webp)](https://aggredicus.github.io/deck.gl/)
 
-deck.gl handles a number of challenges out of the box:
+## Map a property
 
-* Performant rendering and updating of large data sets
-* Interactive event handling such as picking, highlighting and filtering
-* Cartographic projections and integration with major basemap providers
-* A catalog of proven, well-tested layers
+1. **Plan the grid.** At 32 m above level ground, the Mini 3 preset estimates 6.7 m between exposures and 11.1 m between passes. It assumes a straight-down, uncropped 4:3 frame and 80% front / 75% side overlap. Check clearance and adjust for terrain and canopy height.
+2. **Start the local app.** [Download Field Atlas](https://aggredicus.github.io/deck.gl/Field-Atlas.zip), extract the archive and start Docker Desktop. On Windows, open `photogrammetry` and double-click `Start-Field-Atlas.cmd`. The first build needs internet. [Linux, macOS and offline setup](photogrammetry/README.md#start-on-windows).
+3. **Import original JPEGs.** Check the GPS positions for gaps. Choose a processing mode and download the products separately or in one ZIP.
 
-Deck.gl is designed to be highly customizable. All layers come with flexible APIs to allow programmatic control of each aspect of the rendering. All core classes such are easily extendable by the users to address custom use cases.
+| Mode | Best for | Products |
+| --- | --- | --- |
+| Quick orthophoto | Checking coverage before leaving the site | GeoTIFF targeting 4 cm/px and a PNG preview |
+| Full survey | Design and terrain analysis | GeoTIFF targeting 2 cm/px, dense LAZ, textured GLB, surface GeoTIFF and PNG preview |
 
-## Flavors
+The local app also includes the quality report when available. In the example flight all 18 photographs aligned. The full reconstruction produced a 6,635 × 6,044 orthophoto and 1,451,760 points. Actual resolution and processing time depend on the flight and computer. Verify positional accuracy against independent checkpoints before using measurements.
 
-### Script Tag
+## Project notes
 
-```html
-<script src="https://unpkg.com/deck.gl@latest/dist.min.js"></script>
-```
-
-- [Get started](/docs/get-started/using-standalone.md#using-the-scripting-api)
-- [Full examples](https://github.com/visgl/deck.gl/tree/master/examples/get-started/scripting)
-
-### NPM Module
-
-```bash
-npm install deck.gl
-```
-
-#### Pure JS
-
-- [Get started](/docs/get-started/using-standalone.md)
-- [Full examples](/examples/get-started/pure-js)
-
-#### React
-
-- [Get started](/docs/get-started/using-with-react.md)
-- [Full examples](/examples/get-started/react)
-
-### Python
-
-```bash
-pip install pydeck
-```
-
-- [Get started](https://deckgl.readthedocs.io/en/latest/installation.html)
-- [Examples](https://deckgl.readthedocs.io/en/latest/layer.html)
-
-### Third-Party Goodies
-
-- [deckgl-typings](https://github.com/danmarshall/deckgl-typings) (Typescript)
-- [mapdeck](https://symbolixau.github.io/mapdeck/articles/mapdeck.html) (R)
-- [vega-deck.gl](https://github.com/microsoft/SandDance/tree/master/packages/vega-deck.gl) ([Vega](https://vega.github.io/))
-- [earthengine-layers](https://earthengine-layers.com/) ([Google Earth Engine](https://earthengine.google.com/))
-- [deck.gl-native](https://github.com/UnfoldedInc/deck.gl-native) (C++)
-- [deck.gl-raster](https://github.com/kylebarron/deck.gl-raster/) (Computation on rasters)
-
-## Learning Resources
-
-* [API documentation](https://deck.gl/docs) for the latest release
-* [Use a coding agent](/docs/get-started/use-a-coding-agent.md) to make a map from a prompt
-* [Website demos](https://deck.gl/examples) with links to source
-* [Interactive playground](https://deck.gl/playground)
-* [deck.gl Codepen demos](https://codepen.io/vis-gl/)
-* [deck.gl Observable demos](https://beta.observablehq.com/@pessimistress)
-* [vis.gl Medium blog](https://medium.com/vis-gl)
-* [deck.gl Slack workspace](https://slack-invite.openjsf.org/)
-
-## Contributing
-
-deck.gl is part of vis.gl, an [OpenJS Foundation](https://openjsf.org/) project. Read the [contribution guidelines](/CONTRIBUTING.md) if you are interested in contributing.
-
-
-## Attributions
-
-#### Data sources
-
-Data sources are listed in each example.
-
-
-#### The deck.gl project is supported by
-
-<a href="https://www.unfolded.ai"><img src="https://raw.githubusercontent.com/visgl/deck.gl-data/master/images/branding/supporters/unfolded.svg" alt="Unfolded" width="180" /></a>
-<a href="https://www.foursquare.com"><img src="https://raw.githubusercontent.com/visgl/deck.gl-data/master/images/branding/supporters/foursquare.svg" alt="Foursquare" width="180" /></a>
-<a href="https://www.carto.com"><img src="https://raw.githubusercontent.com/visgl/deck.gl-data/master/images/branding/supporters/carto.svg" alt="CARTO" width="180" /></a>
-<a href="https://www.jobyaviation.com"><img src="https://raw.githubusercontent.com/visgl/deck.gl-data/master/images/branding/supporters/joby.svg" alt="Joby" width="180" /></a>
-<a href="https://www.mapbox.com"><img src="https://raw.githubusercontent.com/visgl/deck.gl-data/master/images/branding/supporters/mapbox.svg" alt="Mapbox" width="180" /></a>
-<a href="https://www.uber.com"><img src="https://raw.githubusercontent.com/visgl/deck.gl-data/master/images/branding/supporters/uber.svg" alt="Uber" width="180" /></a>
-<a href="https://www.browserstack.com/"><img src="https://raw.githubusercontent.com/visgl/deck.gl-data/master/images/branding/supporters/browserstack.svg" alt="BrowserStack" width="180" /></a>
+- [Build plan and validation](photogrammetry/PLAN.md)
+- [Demo source and deployment](photogrammetry/demo/README.md)
+- [Original deck.gl README](DECK-GL.md) and [MIT license](LICENSE). This repository is a fork of [visgl/deck.gl](https://github.com/visgl/deck.gl).
+- [OpenDroneMap](https://github.com/OpenDroneMap/ODM) provides local reconstruction. [Brighton Beach photographs](https://github.com/pierotofy/drone_dataset_brighton_beach) © 2017 Piero Toffanin, [BSD 2-Clause](photogrammetry/demo/DATA-LICENSE.txt).
