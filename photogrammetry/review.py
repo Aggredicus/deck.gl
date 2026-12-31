@@ -109,11 +109,14 @@ def trace(folder, keys, header):
             return observations(f, wanted, header.scales, offset)
 
 
-def build(folder):
+def build(folder, trace_views=False):
     """Cache stable sample IDs and full-length density scores on disk, chunking LAZ I/O."""
     meta = folder / 'review.json'
     if meta.exists():
-        return json.loads(meta.read_text())
+        data = json.loads(meta.read_text())
+        if trace_views and data.get('traceStatus') == 'pending':
+            _populate_sources(folder, data)
+        return data
     with laspy.open(folder / PRODUCTS['cloud']) as src:
         h = src.header
         n = h.point_count
@@ -164,8 +167,60 @@ def build(folder):
     del coords, dist, tree, ref
     for name in ('coordinates.tmp', 'distance.tmp'):
         (folder / name).unlink(missing_ok=True)
+    # Fast path: use an existing filtered OpenMVS archive immediately; defer slow DensifyPointCloud.
+    filtered = folder / 'opensfm/undistorted/openmvs/scene_dense_dense_filtered.mvs'
+    dense = folder / 'opensfm/undistorted/openmvs/scene_dense.mvs'
+    trace_status = 'unavailable'
+    matches = {}
+    if filtered.exists() or (trace_views and dense.exists()):
+        try:
+            matches = trace(folder, keys, h)
+            trace_status = 'ready'
+        except (
+            OSError,
+            IndexError,
+            ValueError,
+            struct.error,
+            subprocess.SubprocessError,
+            OverflowError,
+        ):
+            matches = {}
+            trace_status = 'unavailable'
+    elif dense.exists():
+        trace_status = 'pending'
+    (folder / 'sources.json').write_text(json.dumps(matches))
+    data = dict(
+        total=n,
+        count=len(sample),
+        linked=len(matches),
+        traceStatus=trace_status,
+        center=center.tolist(),
+        span=(h.maxs - h.mins).tolist(),
+    )
+    tmp = meta.with_suffix('.tmp')
+    tmp.write_text(json.dumps(data))
+    tmp.replace(meta)
+    return data
+
+
+def _populate_sources(folder, meta):
+    """Run deferred OpenMVS view extraction for a cached point cloud preview."""
+    sample = np.memmap(folder / 'points.bin', dtype=POINT, mode='r')
+    with laspy.open(folder / PRODUCTS['cloud']) as src:
+        h = src.header
+        idx = sample['index'].astype(np.int64)
+        keys = np.empty((len(idx), 3), dtype=np.int64)
+        start = 0
+        for chunk in src.chunk_iterator(BLOCK):
+            end = start + len(chunk)
+            a, b = idx.searchsorted([start, end])
+            sel = idx[a:b] - start
+            for col, axis in enumerate('XYZ'):
+                keys[a:b, col] = chunk[axis][sel]
+            start = end
     try:
         matches = trace(folder, keys, h)
+        meta['traceStatus'] = 'ready'
     except (
         OSError,
         IndexError,
@@ -175,18 +230,48 @@ def build(folder):
         OverflowError,
     ):
         matches = {}
+        meta['traceStatus'] = 'unavailable'
+    meta['linked'] = len(matches)
     (folder / 'sources.json').write_text(json.dumps(matches))
-    data = dict(
-        total=n,
-        count=len(sample),
-        linked=len(matches),
-        center=center.tolist(),
-        span=(h.maxs - h.mins).tolist(),
-    )
-    tmp = meta.with_suffix('.tmp')
-    tmp.write_text(json.dumps(data))
-    tmp.replace(meta)
-    return data
+    meta_path = folder / 'review.json'
+    tmp = meta_path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(meta))
+    tmp.replace(meta_path)
+
+
+def save_recipe(folder, recipe):
+    """Persist a point-cloud edit recipe alongside the survey run on disk."""
+    threshold = int(recipe.get('threshold', 45))
+    low = recipe.get('low')
+    high = recipe.get('high')
+    strokes = recipe.get('strokes') or []
+    if not (0 <= threshold <= 256):
+        raise ValueError('Invalid noise threshold.')
+    clean_recipe = {
+        'threshold': threshold,
+        'low': float(low) if low is not None else None,
+        'high': float(high) if high is not None else None,
+        'strokes': [
+            {'i': int(s['i']), 'r': float(s['r']), 'keep': bool(s['keep'])}
+            for s in strokes
+        ],
+    }
+    if clean_recipe['low'] is not None and clean_recipe['high'] is not None:
+        if clean_recipe['low'] > clean_recipe['high']:
+            raise ValueError('Min Z must be less than or equal to Max Z.')
+    dest = folder / 'edit-recipe.json'
+    tmp = dest.with_suffix('.tmp')
+    tmp.write_text(json.dumps(clean_recipe), encoding='utf8')
+    tmp.replace(dest)
+    return clean_recipe
+
+
+def load_recipe(folder):
+    """Load a saved point-cloud edit recipe if present."""
+    path = folder / 'edit-recipe.json'
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding='utf8'))
 
 
 def pick(folder, index, epsg):
