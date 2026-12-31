@@ -8,19 +8,46 @@ import shutil
 import signal
 import subprocess
 import threading
+import tempfile
+import media
+import review
+import alignment
 import time
 import uuid
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 
-from engine import PRODUCTS, check_flight, collect, inspect_photo, prepare
+from engine import PRODUCTS, check_flight, collect, prepare
 
 ROOT = Path(os.environ.get('ATLAS_DATA', '/data')).resolve()
 STATIC = Path(__file__).resolve().parent / 'static'
 LOCK = threading.RLock()
 ACTIVE = {}
+IMPORTING = set()
+REVIEW = threading.Lock()
+
+
+def included(state):
+    return [p for p in state['photos'] if not p.get('excluded')]
+
+
+def directory(project, mode, run):
+    return project / run.get('dir', mode)
+
+
+def editable(project):
+    if project in IMPORTING or ACTIVE.get('project') == project:
+        raise ValueError('Wait for the current import or processing run to finish.')
+
+
+def reselect(state):
+    selected = [p['file'] for p in included(state)]
+    for run in state['runs'].values():
+        run['stale'] = selected != run.get('inputs')
+
+
 LIMIT = 80 * 1024 * 1024
 MODES = ('quick', 'full')
 
@@ -57,19 +84,18 @@ def log_tail(folder):
 
 def view(project):
     state = read(project)
-    state['errors'], state['warnings'] = check_flight(state['photos'])
+    state['errors'], state['warnings'] = check_flight(included(state))
     for run_id, run in state['runs'].items():
-        run['log'] = log_tail(project / run_id)
+        run['log'] = log_tail(directory(project, run_id, run))
     state['free'] = shutil.disk_usage(ROOT).free
-    state['busy'] = bool(ACTIVE)
+    state['busy'] = bool(ACTIVE) or project in IMPORTING
     return state
 
 
-def process(project, mode):
-    folder = project / mode
+def process(project, mode, folder, inputs):
     result = {'status': 'failed', 'mode': mode}
     try:
-        command = prepare(project, mode)
+        command = prepare(project, mode, set(inputs), folder.parent)
         with (folder / 'process.log').open('ab') as log:
             with LOCK:
                 if ACTIVE['cancel']:
@@ -100,7 +126,7 @@ def process(project, mode):
                     result,
                     ended=time.time(),
                     plannedHeightMetres=state['height'],
-                    inputCount=len(state['photos']),
+                    inputCount=len(inputs),
                 )
                 write(project, state)
             finally:
@@ -109,17 +135,28 @@ def process(project, mode):
 
 def start(project, mode):
     state = read(project)
-    errors, _ = check_flight(state['photos'])
+    editable(project)
+    errors, _ = check_flight(included(state))
     if errors:
         raise ValueError(' '.join(errors))
     if ACTIVE:
         raise ValueError('Another reconstruction is running.')
-    if state['runs'].get(mode, {}).get('status') == 'complete':
+    previous = state['runs'].get(mode)
+    if previous and previous['status'] == 'complete' and not previous.get('stale'):
         raise ValueError('This output is already available.')
-    state['runs'][mode] = {'status': 'running', 'started': time.time()}
+    if previous:
+        state.setdefault('archive', []).append(dict(previous, mode=mode))
+    inputs = [p['file'] for p in included(state)]
+    folder = project / 'versions' / uuid.uuid4().hex / mode
+    state['runs'][mode] = {
+        'status': 'running',
+        'started': time.time(),
+        'dir': str(folder.relative_to(project)),
+        'inputs': inputs,
+    }
     write(project, state)
     ACTIVE.update(project=project, mode=mode, cancel=False)
-    threading.Thread(target=process, args=(project, mode), daemon=True).start()
+    threading.Thread(target=process, args=(project, mode, folder, inputs), daemon=True).start()
 
 
 def stop(project, mode):
@@ -164,37 +201,69 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def upload(self, project, length):
-        if not 0 < length <= LIMIT:
-            raise ValueError('Choose JPEGs under 80 MiB each.')
+        name = unquote(self.headers.get('X-Name', 'photo.jpg'))[:512]
+        ext = Path(name).suffix.lower()
+        if length <= 0 or (ext not in media.VIDEO and length > LIMIT):
+            raise ValueError('Choose nonempty media. JPEGs must be under 80 MiB.')
+        if length + 64 * 1024**2 > shutil.disk_usage(project).free:
+            raise ValueError('Insufficient free disk space.')
         with LOCK:
-            if read(project)['runs']:
-                raise ValueError('Start a new survey to change the photos.')
-        temp = project / (uuid.uuid4().hex + '.part')
+            editable(project)
+            state = read(project)
+            IMPORTING.add(project)
         try:
-            with temp.open('wb') as stream:
-                while length:
-                    chunk = self.rfile.read(min(1024 * 1024, length))
-                    if not chunk:
-                        raise ValueError('Upload interrupted.')
-                    stream.write(chunk)
-                    length -= len(chunk)
-            try:
-                photo = inspect_photo(temp)
-            except Exception as exc:
-                raise ValueError('Unreadable JPEG or metadata. Check the original file.') from exc
-            with LOCK:
-                state = read(project)
-                if state['runs']:
-                    raise ValueError('Survey is locked.')
-                if any(p['digest'] == photo['digest'] for p in state['photos']):
-                    return self.reply(200, {'duplicate': True})
-                photo['file'] = f'frame-{len(state["photos"]) + 1:06}.jpg'
-                temp.replace(project / 'images' / photo['file'])
-                state['photos'].append(photo)
-                write(project, state)
-            self.reply(201, photo)
+            with tempfile.TemporaryDirectory(dir=project) as work:
+                temp = Path(work) / ('source' + (ext if ext in media.VIDEO else '.part'))
+                with temp.open('wb') as stream:
+                    while length:
+                        chunk = self.rfile.read(min(1024 * 1024, length))
+                        if not chunk:
+                            raise ValueError('Upload interrupted.')
+                        stream.write(chunk)
+                        length -= len(chunk)
+                result = media.ingest(
+                    project, temp, name, float(self.headers.get('X-Interval', 2)), state, Path(work)
+                )
+                with LOCK:
+                    reselect(state)
+                    write(project, state)
+            self.reply(200 if result.get('duplicate') else 201, result)
         finally:
-            temp.unlink(missing_ok=True)
+            with LOCK:
+                IMPORTING.discard(project)
+
+    def options(self):
+        size = int(self.headers.get('Content-Length', 0))
+        if not 0 < size <= 16 * 1024**2:
+            raise ValueError('Invalid request size.')
+        data = json.loads(self.rfile.read(size))
+        if not isinstance(data, dict):
+            raise ValueError('Invalid request.')
+        return data
+
+    def analyze(self, folder, run, key):
+        data = self.options()
+        if data.get('started') != run.get('started') or run.get('status') not in (
+            'complete',
+            'partial',
+        ):
+            raise ValueError('The active run changed. Reload this survey.')
+        files = run['files']
+        if key in ('review', 'pick', 'clean') and 'cloud' in files:
+            if key == 'review':
+                return review.build(folder)
+            if key == 'pick':
+                return review.pick(
+                    folder, int(data['index']), run['info'].get('ortho', {}).get('epsg')
+                )
+            return review.clean(folder, data)
+        if 'preview' in files:
+            if key == 'compare':
+                return alignment.compare(folder, run['info'])
+            if key == 'align':
+                alignment.aligned(folder, run)
+                return {'ready': True}
+        raise FileNotFoundError
 
     def bundle(self, folder, run):
         """Stream ZIP64 without duplicating multi-gigabyte products on disk."""
@@ -222,7 +291,14 @@ class Handler(BaseHTTPRequestHandler):
         post = self.command == 'POST'
         if post and self.headers.get('X-Atlas') != 'local':
             return self.reply(403, {'error': 'Use the local interface.'})
-        if not post and path in ('/', '/app.js', '/style.css', '/deck.min.js'):
+        if not post and path in (
+            '/',
+            '/app.js',
+            '/editor.js',
+            '/editor.css',
+            '/style.css',
+            '/deck.min.js',
+        ):
             return self.reply(200, path=STATIC / (path[1:] or 'index.html'))
         if path == '/api':
             if not post:
@@ -252,6 +328,15 @@ class Handler(BaseHTTPRequestHandler):
             }
             write(project, state)
             return self.reply(201, state)
+        image = re.fullmatch(r'/api/([a-f0-9]{32})/(thumb|original)/(frame-\d+\.jpg)', path)
+        if not post and image:
+            survey, kind, file = image.groups()
+            project = ROOT / survey
+            with LOCK:
+                output = (
+                    media.thumbnail(project, file) if kind == 'thumb' else project / 'images' / file
+                )
+            return self.reply(200, path=output)
         match = re.fullmatch(r'/api/([a-f0-9]{32})(?:/([a-z]+)(?:/([a-z]+))?)?', path)
         if not match:
             raise FileNotFoundError
@@ -259,6 +344,27 @@ class Handler(BaseHTTPRequestHandler):
         project = ROOT / survey
         if post and action == 'photo' and not key:
             return self.upload(project, int(self.headers.get('Content-Length', 0)))
+        if post and action in MODES:
+            with LOCK:
+                run = read(project)['runs'][action]
+                folder = directory(project, action, run)
+            with REVIEW:
+                result = self.analyze(folder, run, key)
+            return self.reply(200, result)
+        if post and action == 'selection':
+            data = self.options()
+            with LOCK:
+                editable(project)
+                state = read(project)
+                files = set(data['files'])
+                if not files.issubset({p['file'] for p in state['photos']}):
+                    raise ValueError('Unknown photo.')
+                for photo in state['photos']:
+                    if photo['file'] in files:
+                        photo['excluded'] = bool(data['excluded'])
+                reselect(state)
+                write(project, state)
+                return self.reply(200, view(project))
         with LOCK:
             if post and action in ('start', 'stop') and key in MODES:
                 (start if action == 'start' else stop)(project, key)
@@ -267,24 +373,47 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, view(project))
             if not post and action in MODES:
                 run = read(project)['runs'].get(action, {})
-                if key == 'bundle' and run.get('status') == 'complete':
+                folder = directory(project, action, run)
+                extra = {
+                    'points': 'points.bin',
+                    'cleaned': 'cleaned.laz',
+                    'reference': 'reference.jpg',
+                    'alignment': 'alignment.json',
+                    'alignedmap': 'ortho.tif',
+                    'alignedcloud': 'cloud.laz',
+                    'alignedsurface': 'surface.tif',
+                    'placement': 'placement.json',
+                }
+                if key in extra and run.get('files'):
+                    output = folder / extra[key]
+                elif key == 'bundle' and run.get('status') == 'complete':
                     output = None
                 elif key in PRODUCTS and key in run.get('files', {}):
-                    output = project / action / PRODUCTS[key]
+                    output = folder / PRODUCTS[key]
                 else:
                     raise FileNotFoundError
             else:
                 raise FileNotFoundError
         if output is None:
-            return self.bundle(project / action, run)
-        return self.reply(200, path=output, download=key != 'preview')
+            return self.bundle(folder, run)
+        return self.reply(
+            200, path=output, download=key not in ('preview', 'points', 'reference', 'alignment')
+        )
 
     def do_GET(self):
         try:
             self.route()
         except FileNotFoundError:
             self.reply(404, {'error': 'Survey or file unavailable.'})
-        except (ValueError, KeyError, TypeError) as exc:
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            OverflowError,
+            RuntimeError,
+            media.cv2.error,
+            review.laspy.errors.LaspyException,
+        ) as exc:
             self.reply(400, {'error': str(exc)})
         except (BrokenPipeError, ConnectionResetError):
             pass

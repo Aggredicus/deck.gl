@@ -1,3 +1,5 @@
+import {editor} from './editor.js';
+let active;
 /** Read one control in the standalone Pages viewer. */
 const byId = id => document.getElementById(id);
 const scene = byId('scene');
@@ -31,10 +33,13 @@ async function loadCloud() {
   const response = await fetch('cloud.bin');
   if (!response.ok) throw Error('Point sample unavailable');
   const view = new DataView(await response.arrayBuffer());
-  if (view.byteLength !== 540000) throw Error('Incomplete point sample');
-  return Array.from({length: view.byteLength / 9}, (_, i) => {
-    const offset = 9 * i;
+  if (view.byteLength !== 780000) throw Error('Incomplete point sample');
+  return Array.from({length: view.byteLength / 13}, (_, i) => {
+    const offset = 13 * i;
     return {
+      i,
+      score: view.getUint8(offset + 9),
+      mask: view.getUint16(offset + 10, true) + (view.getUint8(offset + 12) << 16),
       position: [0, 2, 4].map(n => view.getInt16(offset + n, true) / 100),
       color: [6, 7, 8].map(n => view.getUint8(offset + n))
     };
@@ -87,6 +92,9 @@ async function show(mode) {
   const cloud = mode === 'cloud';
   const deck = window.deck;
   for (const id of ['ortho', 'cloud']) byId(id).setAttribute('aria-pressed', String(id === mode));
+  active?.close();
+  active = null;
+  byId('editor').hidden = !cloud;
   byId('overlay').hidden = cloud;
   byId('north').hidden = cloud;
   try {
@@ -107,34 +115,25 @@ async function show(mode) {
       ],
       {padding: 21, maxZoom: 22}
     );
-    const cloudZoom = Math.log2(Math.min(width / 175, height / 145));
+    if (cloud) {
+      viewer = null;
+      active = editor({
+        host: byId('editor'),
+        canvas: byId('map'),
+        points,
+        key: 'brighton-2',
+        meta: {center: [576705, 5188170, 162], span: [135, 124, 23]},
+        inspect: inspectSample
+      });
+      byId('poster').hidden = true;
+      byId('hint').textContent = '60,000 sampled points · Click to find photos';
+      return;
+    }
     viewer = new deck.Deck({
       parent: byId('map'),
-      controller: cloud ? true : {dragRotate: false, touchRotate: false},
-      views: cloud ? new deck.OrbitView({orbitAxis: 'Z'}) : new deck.MapView(),
-      initialViewState: cloud
-        ? {
-            target: [0, 0, 0],
-            rotationX: 48,
-            rotationOrbit: 25,
-            zoom: cloudZoom,
-            minZoom: cloudZoom - 2,
-            maxZoom: cloudZoom + 5
-          }
-        : {longitude, latitude, zoom, maxZoom: 23},
-      layers: cloud
-        ? [
-            new deck.PointCloudLayer({
-              id: 'cloud',
-              data: points,
-              getPosition: p => p.position,
-              getColor: p => p.color,
-              pointSize: 2.1,
-              coordinateSystem: 'cartesian',
-              material: false
-            })
-          ]
-        : mapLayers(),
+      controller: {dragRotate: false, touchRotate: false},
+      initialViewState: {longitude, latitude, zoom, maxZoom: 23},
+      layers: mapLayers(),
       onError: () => {
         if (ticket === revision) fallback();
       },
@@ -163,15 +162,64 @@ async function initialize() {
   await byId('poster').decode();
   byId('ortho').onclick = () => show('ortho');
   byId('cloud').onclick = () => show('cloud');
-  byId('fit').onclick = () => show(current);
+  byId('fit').onclick = () => (active ? active.fit() : show(current));
   pins.onchange = () => viewer.setProps({layers: mapLayers()});
   await show('ortho');
   let timer;
   window.addEventListener('resize', () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      if (!byId('map').hidden) show(current);
+      if (!byId('map').hidden && !active) show(current);
     }, 180);
   });
 }
 initialize().catch(fallback);
+
+async function inspectSample(p, panel) {
+  const excluded = new Set(JSON.parse(localStorage.getItem('sample-exclusions') || '[]'));
+  const group = document.createElement('div');
+  group.className = 'sources';
+  const summary = document.createElement('small');
+  const update = () => {
+    summary.textContent =
+      18 -
+      excluded.size +
+      ' of 18 included for a future build · Demo selections stay in this browser.';
+    localStorage.setItem('sample-exclusions', JSON.stringify([...excluded]));
+  };
+  for (let i = 0; i < 18; i++) {
+    if (!(p.mask & (1 << i))) continue;
+    const label = document.createElement('label'),
+      box = document.createElement('input'),
+      thumb = document.createElement('span');
+    thumb.className = 'camera';
+    thumb.style.backgroundPosition = (i % 3) * 50 + '% ' + Math.floor(i / 3) * 20 + '%';
+    box.type = 'checkbox';
+    box.checked = !excluded.has(i);
+    box.onchange = () => {
+      if (box.checked) excluded.delete(i);
+      else excluded.add(i);
+      update();
+    };
+    label.append(thumb, box, 'DJI_00' + (i + 18) + '.JPG');
+    group.append(label);
+  }
+  const reset = document.createElement('button');
+  reset.textContent = 'Include all photos';
+  reset.onclick = () => {
+    excluded.clear();
+    update();
+    for (const box of group.querySelectorAll('input')) box.checked = true;
+  };
+  panel.replaceChildren(
+    'Recorded views · ' +
+      (p.position[0] + 576705).toFixed(2) +
+      ' E, ' +
+      (p.position[1] + 5188170).toFixed(2) +
+      ' N · UTM 15N',
+    group,
+    summary,
+    reset
+  );
+  update();
+}

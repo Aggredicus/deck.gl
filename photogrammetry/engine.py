@@ -61,7 +61,7 @@ def check_flight(photos):
     points = [photo['point'] for photo in photos if photo['point']]
     errors, warnings = [], []
     if len(photos) < 5:
-        errors.append('Add at least five overlapping JPEGs for this workflow.')
+        errors.append('Add at least five overlapping photos or video frames for this workflow.')
     if len(set(map(tuple, points))) < 3:
         errors.append('Need three distinct GPS positions. Use originals from the SD card.')
     if len(points) < len(photos):
@@ -76,12 +76,15 @@ def check_flight(photos):
     return errors, warnings
 
 
-def prepare(project, mode):
+def prepare(project, mode, selected=None, workspace=None):
     """Keep separate ODM workspaces so upgrading a quick map preserves the original."""
-    folder = project / mode
+    workspace = workspace or project
+    folder = workspace / mode
     images = folder / 'images'
     images.mkdir(parents=True, exist_ok=True)
     for source in (project / 'images').glob('*.jpg'):
+        if selected is not None and source.name not in selected:
+            continue
         target = images / source.name
         if not target.exists():
             try:
@@ -94,7 +97,7 @@ def prepare(project, mode):
         sys.executable,
         os.environ.get('ATLAS_ODM', '/code/run.py'),
         '--project-path',
-        str(project),
+        str(workspace),
         mode,
         '--max-concurrency',
         str(max(1, min(6, int(os.getenv('ATLAS_WORKERS', '6')), os.cpu_count() or 2))),

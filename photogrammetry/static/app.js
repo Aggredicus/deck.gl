@@ -1,3 +1,4 @@
+import {editor} from './editor.js';
 /** Local survey controls and map state. */
 const el = id => document.getElementById(id);
 const modes = [...document.querySelectorAll('input[name=mode]')];
@@ -16,14 +17,14 @@ let survey,
   uploading = false;
 const selected = () => modes.find(item => item.checked).value;
 const endpoint = () => `/api/${survey.id}`;
-const points = () => survey?.photos.filter(photo => photo.point) || [];
+const points = () => survey?.photos.filter(photo => photo.point && !photo.excluded) || [];
 const mb = size => `${(size / 1048576).toFixed(1)} MiB`;
 
 /** Read a local survey or submit one bounded request. */
-async function request(url, body) {
+async function request(url, body, headers = {}) {
   const response = await fetch(
     url,
-    body === undefined ? {} : {method: 'POST', headers: {'X-Atlas': 'local'}, body}
+    body === undefined ? {} : {method: 'POST', headers: {'X-Atlas': 'local', ...headers}, body}
   );
   const result = await response.json();
   if (!response.ok) throw Error(result.error);
@@ -103,7 +104,14 @@ function draw(fit = false) {
   const data = points();
   const run = survey?.runs[selected()];
   const bounds = run?.info?.bounds;
-  const key = [survey?.id, selected(), data.length, run?.ended].join('/');
+  const key = [
+    survey?.id,
+    selected(),
+    data.length,
+    run?.ended,
+    selectionVersion,
+    reference?.provider
+  ].join('/');
   const image = bounds ? `${endpoint()}/${selected()}/preview` : null;
   const show = Boolean(data.length || image);
   el('diagram').toggleAttribute('hidden', show);
@@ -164,10 +172,10 @@ function draw(fit = false) {
     const xs = data.map(p => p.point[0]),
       ys = data.map(p => p.point[1]);
     const [west, south, east, north] = bounds || [
-      Math.min(...xs),
-      Math.min(...ys),
-      Math.max(...xs),
-      Math.max(...ys)
+      xs.reduce((a, b) => Math.min(a, b), Infinity),
+      ys.reduce((a, b) => Math.min(a, b), Infinity),
+      xs.reduce((a, b) => Math.max(a, b), -Infinity),
+      ys.reduce((a, b) => Math.max(a, b), -Infinity)
     ];
     const viewport = new deck.WebMercatorViewport({
       width: el('panel').clientWidth,
@@ -182,11 +190,19 @@ function draw(fit = false) {
     );
     const layers = () =>
       [
+        reference &&
+          new deck.BitmapLayer({
+            id: 'aerial',
+            image: endpoint() + '/' + selected() + '/reference?' + compareVersion,
+            bounds,
+            _imageCoordinateSystem: 'cartesian'
+          }),
         image &&
           new deck.BitmapLayer({
             id: 'orthophoto',
             image,
-            bounds,
+            opacity: reference ? el('blend').value / 100 : 1,
+            bounds: reference?.fit && el('correct').checked ? reference.adjusted : bounds,
             _imageCoordinateSystem: 'cartesian'
           }),
         el('markers').checked &&
@@ -213,11 +229,14 @@ function draw(fit = false) {
       viewer = new deck.Deck({
         parent: el('map'),
         controller: true,
-        getTooltip: ({object}) => object && object.file,
+        getTooltip: ({object}) => object && labelFor(object),
         ...props
       });
     } else viewer.setProps(props);
-    el('markers').onchange = () => viewer.setProps({layers: layers()});
+    el('markers').onchange =
+      el('blend').oninput =
+      el('correct').onchange =
+        () => viewer.setProps({layers: layers()});
   } catch {
     fallback();
   }
@@ -228,19 +247,28 @@ function render() {
   const mode = selected(),
     run = survey?.runs[mode];
   const running = run?.status === 'running';
-  const locked = Boolean(survey && Object.keys(survey.runs).length);
-  el('setup').hidden = locked;
+  const complete = run?.status === 'complete' && !run.stale;
+  const locked = Object.values(survey?.runs || {}).some(r => r.status === 'running');
+  const count = survey?.photos.filter(p => !p.excluded).length || 0;
+  el('stale').textContent = run?.stale
+    ? 'Selection changed. These files reflect the previous build. Rebuild to apply changes.'
+    : '';
+  el('auto').disabled = uploading || locked;
+  el('folder').disabled = uploading || locked;
+  el('interval').disabled = uploading;
+  el('progress').hidden = el('cancel').hidden = !uploading;
+  el('import').disabled = uploading || locked;
+  gallery();
+  reviewPanel(run);
   el('title').textContent = survey?.name || 'New survey';
   el('storage').textContent = survey?.free
     ? `${(survey.free / 1073741824).toFixed(1)} GiB free · Local`
     : 'Local processing';
   el('name').disabled = Boolean(survey) || uploading;
   el('height').disabled = Boolean(survey) || uploading;
-  for (const id of ['new', 'history', 'import']) el(id).disabled = uploading;
+  for (const id of ['new', 'history']) el(id).disabled = uploading;
   el('counts').hidden = !survey;
-  el('counts').textContent = survey
-    ? `${survey.photos.length} photos · ${points().length} with GPS`
-    : '';
+  el('counts').textContent = survey ? `${count} selected · ${points().length} with GPS` : '';
   el('checks').textContent = [
     ...(survey?.errors || []),
     ...(survey?.warnings || []),
@@ -251,20 +279,22 @@ function render() {
     .join(' ');
   const busy = survey?.busy && !running;
   el('run').disabled =
-    uploading || !survey || !!survey.errors?.length || busy || run?.status === 'complete';
+    uploading || !survey || (!running && (!!survey.errors?.length || busy || complete));
   el('run').textContent = running
     ? 'Stop processing'
     : busy
       ? 'Processor in use'
-      : run?.status === 'complete'
+      : complete
         ? 'Processing complete'
-        : run
-          ? 'Retry processing'
-          : mode === 'quick'
-            ? 'Build orthophoto'
-            : 'Build full survey';
+        : run?.stale
+          ? 'Rebuild selected media'
+          : run
+            ? 'Retry processing'
+            : mode === 'quick'
+              ? 'Build orthophoto'
+              : 'Build full survey';
   const alignment = run?.info?.alignment;
-  if (alignment && (alignment.used < survey.photos.length || alignment.components > 1)) {
+  if (alignment && (alignment.used < run.inputCount || alignment.components > 1)) {
     el('checks').textContent += ' Check for missing coverage or separate reconstructions.';
   }
   const stage = run?.log?.match(/Running [\w-]+ stage/g)?.at(-1);
@@ -281,7 +311,7 @@ function render() {
     summary.textContent =
       alignment.used +
       ' of ' +
-      survey.photos.length +
+      (run.inputCount || count) +
       ' photos aligned · ' +
       alignment.components +
       ' component' +
@@ -325,12 +355,15 @@ async function openSurvey(id, reset = true) {
     if (ticket !== revision) return;
     survey = result;
     if (reset) {
+      page = 0;
+      el('search').value = '';
+      el('filter').value = 'all';
       message();
       el('upload').textContent = '';
       el('name').value = survey?.name || '';
       el('height').value = survey?.height || 32;
       const active = modes.find(m => survey?.runs[m.value]?.status === 'running');
-      (active || modes[survey?.runs.full ? 1 : 0]).checked = true;
+      (active || modes[survey?.runs.quick && !survey?.runs.full ? 0 : 1]).checked = true;
       el('history').value = id;
       localStorage.setItem('atlas-id', id);
     }
@@ -356,9 +389,17 @@ async function historyList() {
 /** Send one original at a time, skipping duplicate bytes and retaining rejected names. */
 async function upload(input) {
   const files = [...input];
+  if (el('import').disabled) return;
   if (uploading || !files.length) return;
-  const photos = [...files].filter(file => /\.jpe?g$/i.test(file.name));
-  if (!photos.length) return message('Select the original .jpg or .jpeg files.');
+  const photos = files
+    .filter(f => /\.(jpe?g|mp4|mov|m4v|webm|avi|mkv|srt)$/i.test(f.name))
+    .sort((a, b) => Number(/\.srt$/i.test(b.name)) - Number(/\.srt$/i.test(a.name)));
+  if (!photos.length)
+    return message('Choose JPEG photos, supported videos or matching DJI subtitle files.');
+  cancel = false;
+  el('progress').max = photos.length;
+  el('progress').value = 0;
+  let added = 0;
   uploading = true;
   clearTimeout(timer);
   revision++;
@@ -374,10 +415,17 @@ async function upload(input) {
       await historyList();
     }
     for (const [index, file] of photos.entries()) {
+      if (cancel) break;
       el('upload').textContent = `Reading ${index + 1} of ${photos.length} · ${file.name}`;
       try {
-        const result = await request(endpoint() + '/photo', file);
-        if (result.duplicate) duplicates++;
+        const name = file.webkitRelativePath || file.name;
+        const result = await request(endpoint() + '/photo', file, {
+          'X-Name': encodeURIComponent(name),
+          'X-Interval': el('interval').value
+        });
+        duplicates += result.skipped || 0;
+        added += result.added || 0;
+        el('progress').value = index + 1;
       } catch (error) {
         rejected.push(`${file.name} (${error.message})`);
       }
@@ -386,16 +434,27 @@ async function upload(input) {
     message(error.message);
   } finally {
     uploading = false;
-    el('photos').value = '';
+    el('photos').value = el('directory').value = '';
     el('upload').textContent = [
+      cancel && 'Batch stopped',
+      added && added + ' frames added',
       duplicates && `${duplicates} duplicates skipped`,
-      files.length - photos.length && `${files.length - photos.length} non-JPEGs skipped`,
+      files.length - photos.length && `${files.length - photos.length} unsupported files skipped`,
       rejected.length && `${rejected.length} rejected. ${rejected.slice(0, 3).join(' ')}`
     ]
       .filter(Boolean)
       .join(' · ');
     if (survey) await openSurvey(survey.id, false);
     else render();
+    if (
+      el('auto').checked &&
+      added &&
+      !cancel &&
+      !rejected.length &&
+      !el('run').disabled &&
+      !survey.warnings.length
+    )
+      el('run').click();
   }
 }
 
@@ -431,9 +490,312 @@ el('import').ondrop = event => {
   upload(event.dataTransfer.files);
 };
 for (const mode of modes) mode.onchange = render;
+el('folder').onclick = () => el('directory').click();
+el('directory').onchange = e => upload(e.target.files);
+el('cancel').onclick = () => {
+  cancel = true;
+};
 for (const input of document.querySelectorAll('.fields input')) input.oninput = plan;
 historyList()
   .then(list =>
     openSurvey(list.find(item => item.id === localStorage.getItem('atlas-id'))?.id || '')
   )
   .catch(error => message(error.message));
+
+let page = 0,
+  selectionVersion = 0,
+  cancel = false,
+  activeEditor,
+  reviewKey,
+  reference,
+  compareVersion = 0,
+  viewTicket = 0;
+function labelFor(photo) {
+  return (
+    (photo.name || photo.file) +
+    (photo.seconds == null ? '' : ' · ' + photo.seconds.toFixed(2) + ' s')
+  );
+}
+function tile(photo) {
+  const card = document.createElement('div'),
+    link = document.createElement('a'),
+    img = document.createElement('img'),
+    label = document.createElement('label'),
+    checkbox = document.createElement('input'),
+    hint = document.createElement('small');
+  card.className = 'tile';
+  link.href = endpoint() + '/original/' + photo.file;
+  link.target = '_blank';
+  link.rel = 'noopener';
+  img.alt = 'Inspect ' + labelFor(photo);
+  img.loading = 'lazy';
+  img.src = endpoint() + '/thumb/' + photo.file;
+  link.append(img);
+  checkbox.type = 'checkbox';
+  checkbox.checked = !photo.excluded;
+  checkbox.dataset.file = photo.file;
+  checkbox.disabled = Boolean(survey.busy || uploading);
+  checkbox.onchange = () => choose([photo.file], !checkbox.checked);
+  label.append(checkbox, labelFor(photo));
+  hint.textContent = photo.point ? 'GPS recorded' : 'GPS missing';
+  card.append(link, label, hint);
+  return card;
+}
+async function choose(files, excluded) {
+  const id = survey.id;
+  for (const box of document.querySelectorAll('.tile input')) box.disabled = true;
+  try {
+    const result = await request(endpoint() + '/selection', JSON.stringify({files, excluded}));
+    if (id !== survey?.id) return;
+    selectionVersion++;
+    survey = result;
+    render();
+    message();
+  } catch (e) {
+    message(e.message);
+  } finally {
+    const states = new Map(survey?.photos.map(p => [p.file, !p.excluded]));
+    for (const box of document.querySelectorAll('.tile input')) {
+      box.disabled = !!(survey?.busy || uploading);
+      box.checked = states.get(box.dataset.file);
+    }
+  }
+}
+function gallery() {
+  el('gallery').hidden = !survey?.photos.length;
+  if (!survey) return;
+  const query = el('search').value.toLowerCase();
+  const filter = el('filter').value;
+  const matches = survey.photos.filter(
+    p =>
+      labelFor(p).toLowerCase().includes(query) &&
+      (filter === 'all' ||
+        (filter === 'video' && p.seconds != null) ||
+        (filter === 'gps' && !p.point) ||
+        (filter === 'excluded' && p.excluded))
+  );
+  page = Math.max(0, Math.min(page, Math.ceil(matches.length / 12) - 1));
+  el('grid').replaceChildren(...matches.slice(page * 12, page * 12 + 12).map(tile));
+  el('included').textContent =
+    survey.photos.filter(p => !p.excluded).length + ' of ' + survey.photos.length + ' included';
+  el('previous').disabled = page === 0;
+  el('next').disabled = (page + 1) * 12 >= matches.length;
+  el('pages').textContent = matches.length
+    ? 'Page ' + (page + 1) + ' of ' + Math.ceil(matches.length / 12)
+    : 'No matching photos';
+  el('exclude').disabled = el('include').disabled = !matches.length || !!(survey.busy || uploading);
+  for (const name of ['exclude', 'include'])
+    el(name).onclick = () =>
+      choose(
+        matches.map(p => p.file),
+        name === 'exclude'
+      );
+}
+el('previous').onclick = () => {
+  page--;
+  gallery();
+};
+el('next').onclick = () => {
+  page++;
+  gallery();
+};
+el('search').oninput = el('filter').onchange = () => {
+  page = 0;
+  gallery();
+};
+function mapView() {
+  viewTicket++;
+  activeEditor?.close();
+  activeEditor = null;
+  el('geo').hidden = true;
+  el('flat').hidden = false;
+  el('mapTab').setAttribute('aria-pressed', 'true');
+  el('cloudTab').setAttribute('aria-pressed', 'false');
+  el('cloudTab').disabled = false;
+}
+function reviewPanel(run) {
+  const key = [survey?.id, selected(), run?.started, run?.ended].join('/');
+  if (reviewKey === key) {
+    for (const box of document.querySelectorAll('#trace input'))
+      box.disabled = !!(survey?.busy || uploading);
+    return;
+  }
+  reviewKey = key;
+  mapView();
+  reference = null;
+  el('correct').checked = false;
+  el('blendLabel').hidden = el('matched').hidden = true;
+  el('comparison').textContent = el('adjusted').textContent = '';
+  el('views').hidden = !run?.files?.cloud;
+  el('georef').hidden = !run?.info?.bounds;
+  if (!run?.info?.bounds) return;
+  const [w, s, e, n] = run.info.bounds;
+  el('location').textContent =
+    'Map center · ' +
+    ((s + n) / 2).toFixed(6) +
+    ', ' +
+    ((w + e) / 2).toFixed(6) +
+    ' · ' +
+    run.info.ortho.crs;
+  const url = endpoint() + '/' + selected();
+  const analyze = action => request(url + '/' + action, JSON.stringify({started: run.started}));
+  el('compare').disabled = false;
+  el('compare').onclick = async () => {
+    el('compare').disabled = true;
+    el('comparison').textContent = 'Checking reference features…';
+    try {
+      const data = await analyze('compare');
+      if (reviewKey !== key) return;
+      reference = data;
+      compareVersion++;
+      el('correct').checked = false;
+      el('adjusted').textContent = '';
+      const fit = data.fit;
+      el('comparison').textContent =
+        data.provider +
+        ' · ' +
+        (fit
+          ? fit.inliers +
+            ' matches · ' +
+            fit.east.toFixed(2) +
+            ' m east, ' +
+            fit.north.toFixed(2) +
+            ' m north · median residual ' +
+            fit.residualM.toFixed(2) +
+            ' m · scale ratio ' +
+            fit.scale.toFixed(4) +
+            '. Verify stable features before applying.'
+          : 'No reliable match. GPS retained. Slide to compare landmarks.');
+      el('matched').hidden = !fit;
+      el('blendLabel').hidden = false;
+      draw(true);
+    } catch (e) {
+      if (reviewKey === key) el('comparison').textContent = e.message;
+    } finally {
+      if (reviewKey === key) el('compare').disabled = false;
+    }
+  };
+  el('align').onclick = async () => {
+    if (!el('correct').checked) {
+      el('comparison').textContent = 'Preview and verify the shift before creating copies.';
+      return;
+    }
+    el('align').disabled = true;
+    el('adjusted').textContent = 'Writing copies…';
+    try {
+      await analyze('align');
+      if (reviewKey !== key) return;
+      el('adjusted').textContent = 'Aligned copies · ';
+      for (const [product, label] of Object.entries({
+        alignedmap: 'Map',
+        alignedcloud: 'Original cloud',
+        alignedsurface: 'Surface',
+        placement: 'Model offset JSON'
+      })) {
+        if (
+          (product === 'alignedcloud' && !run.files.cloud) ||
+          (product === 'alignedsurface' && !run.files.surface)
+        )
+          continue;
+        const link = document.createElement('a');
+        link.href = url + '/' + product;
+        link.textContent = label + ' ↓';
+        el('adjusted').append(link);
+      }
+    } catch (e) {
+      if (reviewKey === key) el('adjusted').textContent = e.message;
+    } finally {
+      el('align').disabled = false;
+    }
+  };
+}
+el('mapTab').onclick = () => {
+  mapView();
+  draw(true);
+};
+el('resetView').onclick = () => (activeEditor ? activeEditor.fit() : draw(true));
+el('cloudTab').onclick = async () => {
+  if (activeEditor) return;
+  const key = reviewKey;
+  const ticket = ++viewTicket;
+  const url = endpoint() + '/' + selected();
+  const run = survey.runs[selected()];
+  const analyze = (action, data = {}) =>
+    request(url + '/' + action, JSON.stringify({...data, started: run.started}));
+  el('cloudTab').disabled = true;
+  el('geo').hidden = false;
+  el('flat').hidden = true;
+  el('globe').hidden = true;
+  el('editor').textContent =
+    'Checking source views and measuring point spacing. Large surveys can take several minutes…';
+  try {
+    const meta = await analyze('review');
+    const response = await fetch(url + '/points');
+    const data = new DataView(await response.arrayBuffer());
+    if (ticket !== viewTicket) return;
+    if (!response.ok || data.byteLength !== meta.count * 20)
+      throw Error('Incomplete cloud preview.');
+    const points = Array.from({length: meta.count}, (_, i) => {
+      const at = i * 20;
+      return {
+        i,
+        position: [4, 8, 12].map(j => data.getFloat32(at + j, true)),
+        color: [16, 17, 18].map(j => data.getUint8(at + j)),
+        score: data.getUint8(at + 19)
+      };
+    });
+    el('globe').hidden = false;
+    el('mapTab').setAttribute('aria-pressed', 'false');
+    el('cloudTab').setAttribute('aria-pressed', 'true');
+    activeEditor = editor({
+      host: el('editor'),
+      canvas: el('globe'),
+      points,
+      meta,
+      key,
+      inspect: async (p, panel) => {
+        const details = await analyze('pick', {index: p.i});
+        if (ticket !== viewTicket) return;
+        const gps = details.gps;
+        const coords = gps
+          ? gps[1].toFixed(7) + ', ' + gps[0].toFixed(7)
+          : details.xyz
+              .slice(0, 2)
+              .map(x => x.toFixed(2))
+              .join(', ');
+        const grid = document.createElement('div');
+        grid.className = 'source-grid';
+        const files = new Set(details.files);
+        const photos = survey.photos.filter(photo => files.has(photo.file));
+        grid.append(...photos.map(tile));
+        panel.replaceChildren(
+          coords +
+            ' · Z ' +
+            details.xyz[2].toFixed(2) +
+            ' m · ' +
+            (photos.length
+              ? photos.length + ' recorded views. Uncheck to exclude from the next build.'
+              : 'Source unavailable. No unique camera record for this point.'),
+          grid
+        );
+      },
+      save: async recipe => {
+        const result = await analyze('clean', recipe);
+        if (ticket === viewTicket) {
+          const link = document.createElement('a');
+          link.href = url + '/cleaned';
+          link.download = '';
+          link.click();
+        }
+        return result;
+      }
+    });
+  } catch (e) {
+    if (ticket === viewTicket) {
+      mapView();
+      message(e.message);
+    }
+  } finally {
+    if (ticket === viewTicket) el('cloudTab').disabled = false;
+  }
+};

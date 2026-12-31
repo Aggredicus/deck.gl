@@ -4,7 +4,7 @@
 
 The public viewer includes a reduced orthophoto, the 18 original camera centers and 60,000 points sampled without replacement from the Brighton Beach reconstruction. It also includes the Mini 3 spacing calculator. It has no client photo inputs or processing API.
 
-The source photography is [Brighton Beach](https://github.com/pierotofy/drone_dataset_brighton_beach) by Piero Toffanin. See [data license](DATA-LICENSE.txt). The image is a Web Mercator preview with WGS84 bounds in `flight.json`. Each 9-byte record of `cloud.bin` stores three little-endian signed 16-bit centimeter offsets from (576705, 5188170, 162) m in the local UTM frame, then three unsigned RGB bytes. The point sample uses NumPy default_rng with seed 32. It is for visualization only.
+The source photography is [Brighton Beach](https://github.com/pierotofy/drone_dataset_brighton_beach) by Piero Toffanin. See [data license](DATA-LICENSE.txt). The image is a Web Mercator preview with WGS84 bounds in `flight.json`. The map statistics describe the original full build. The editable sample comes from a separate 190,548-point reconstruction of the same 18 images resized to 1,400 pixels for testing. Each 13-byte record of `cloud.bin` stores three little-endian signed 16-bit centimeter offsets from (576705, 5188170, 162) m in the local UTM frame, then three unsigned RGB bytes, a noise score and a 24-bit little-endian mask of recorded views. Bit zero corresponds to DJI_0018.JPG. The camera sheet contains reduced source thumbnails. The point sample uses NumPy default_rng with seed 32. It is for visualization only.
 
 ## Run the Pages build locally
 

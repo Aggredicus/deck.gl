@@ -2,13 +2,13 @@
 
 **[Open the interactive demo](https://aggredicus.github.io/deck.gl/)** · [Run locally](photogrammetry/README.md) · [GitHub Actions](https://github.com/Aggredicus/deck.gl/actions/workflows/field-atlas.yml)
 
-Turn overlapping drone photos into a georeferenced property map, a dense point cloud and a textured 3D model. Field Atlas runs OpenDroneMap on your computer and uses deck.gl to display the results.
+Turn overlapping drone photos or video frames into a georeferenced property map, a dense point cloud and a textured 3D model. Field Atlas runs OpenDroneMap on your computer and uses deck.gl to display the results.
 
 [![Deploy Field Atlas](https://github.com/Aggredicus/deck.gl/actions/workflows/field-atlas.yml/badge.svg?branch=master)](https://github.com/Aggredicus/deck.gl/actions/workflows/field-atlas.yml)
 
 ## Try a real flight
 
-The [Brighton Beach demo](https://aggredicus.github.io/deck.gl/) lets you explore the orthophoto, show the 18 camera positions, rotate a 3D point sample and calculate grid spacing for a new flight. The public demo has no photo upload. Use the local app for your own property.
+The [Brighton Beach demo](https://aggredicus.github.io/deck.gl/) lets you explore the orthophoto, show the 18 camera positions, click a 3D point to see its source photos, brush away noise, export a cleaned PLY sample and calculate grid spacing for a new flight. The public demo has no photo upload. Use the local app for your own property.
 
 [![Brighton Beach orthophoto from 18 drone photographs](photogrammetry/demo/brighton.webp)](https://aggredicus.github.io/deck.gl/)
 
@@ -16,7 +16,7 @@ The [Brighton Beach demo](https://aggredicus.github.io/deck.gl/) lets you explor
 
 1. **Plan the grid.** At 32 m above level ground, the Mini 3 preset estimates 6.7 m between exposures and 11.1 m between passes. It assumes a straight-down, uncropped 4:3 frame and 80% front / 75% side overlap. Check clearance and adjust for terrain and canopy height.
 2. **Start the local app.** [Download Field Atlas](https://aggredicus.github.io/deck.gl/Field-Atlas.zip), extract the archive and start Docker Desktop. On Windows, open `photogrammetry` and double-click `Start-Field-Atlas.cmd`. The first build needs internet. [Linux, macOS and offline setup](photogrammetry/README.md#start-on-windows).
-3. **Import original JPEGs.** Check the GPS positions for gaps. Choose a processing mode and download the products separately or in one ZIP.
+3. **Import a folder or drop photos and videos.** Include matching DJI SRT files for video GPS. Choose Full survey to inspect points, exclude source frames, rebuild and export a cleaned LAZ. [Review and alignment guide](photogrammetry/README.md#review-and-alignment).
 
 | Mode | Best for | Products |
 | --- | --- | --- |

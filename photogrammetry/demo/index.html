@@ -10,7 +10,8 @@
     <title>Field Atlas · Brighton Beach</title>
     <link rel="stylesheet" href="demo.css" />
     <script defer src="deck.min.js"></script>
-    <script defer src="demo.js"></script>
+    <link rel="stylesheet" href="editor.css" />
+    <script type="module" src="demo.js"></script>
   </head>
   <body>
     <header>
@@ -39,12 +40,12 @@
           <h1>Brighton Beach</h1>
         </div>
         <p class="info">
-          Explore an 18-photo reconstruction.
+          Choose 3D point cloud and click a point to see its photos.
           <a
             href="https://github.com/Aggredicus/deck.gl/tree/master/photogrammetry#start-on-windows"
             >Run Field Atlas locally</a
           >
-          to process your own photos.
+          for photo and video imports.
         </p>
       </div>
       <div class="layout">
@@ -73,10 +74,11 @@
             <label id="overlay"><input type="checkbox" id="pins" /> Photo positions</label>
             <div id="hint" role="status">Drag to pan · Scroll or pinch to zoom</div>
           </div>
+          <div id="editor" class="editor" hidden></div>
           <div class="stats">
             <div><b>18 / 18</b>Photos aligned</div>
             <div><b>2 cm/px</b>Orthophoto</div>
-            <div><b>1,451,760</b>Cloud points</div>
+            <div><b>1,451,760</b>Original cloud points</div>
           </div>
         </section>
         <aside class="card">

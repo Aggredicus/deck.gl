@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Field Atlas · Property mapping</title>
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/editor.css" />
     <script defer src="/deck.min.js"></script>
     <script type="module" src="/app.js"></script>
   </head>
@@ -38,12 +39,18 @@
       <div id="error" role="alert" hidden></div>
       <div class="workspace">
         <section class="card controls">
-          <h2>Flight photos</h2>
+          <h2>1 · Add media</h2>
           <div id="setup">
             <label
               >Survey name<input id="name" maxlength="80" placeholder="e.g. North orchard"
             /></label>
-            <input type="file" id="photos" multiple accept=".jpg,.jpeg" hidden />
+            <input
+              type="file"
+              id="photos"
+              multiple
+              accept=".jpg,.jpeg,.mp4,.mov,.m4v,.webm,.mkv,.avi,.srt"
+              hidden
+            />
             <button id="import">
               <svg
                 width="27"
@@ -54,56 +61,139 @@
                 aria-hidden="true"
               >
                 <path d="M4 15v5h16v-5M12 16V3m-6 6 6-6 6 6" /></svg
-              ><strong>Choose photos</strong><small>or drop original JPEGs here</small>
+              ><strong>Choose photos or videos</strong
+              ><small>or drop JPEG, MP4, MOV and DJI SRT files</small>
             </button>
+            <input type="file" id="directory" webkitdirectory multiple hidden />
+            <div class="inline">
+              <button id="folder">Add folder</button
+              ><label
+                >Video interval
+                <select id="interval">
+                  <option value="0.5">0.5 s</option>
+                  <option>1</option>
+                  <option value="2" selected>2 s</option>
+                  <option value="3">3 s</option>
+                  <option value="5">5 s</option>
+                </select></label
+              >
+            </div>
+            <small
+              >Include matching DJI subtitles for video GPS, or add overlapping geotagged
+              photos.</small
+            >
+            <progress id="progress" hidden></progress
+            ><button id="cancel" hidden>Stop after this file</button>
           </div>
           <div id="counts" hidden></div>
           <p id="upload" role="status"></p>
           <div id="checks"></div>
           <hr />
-          <h2>Processing</h2>
+          <h2>2 · Reconstruct</h2>
           <label class="mode"
-            ><input type="radio" name="mode" value="quick" checked /><span
+            ><input type="radio" name="mode" value="quick" /><span
               ><b>Quick orthophoto</b><small>4 cm target · sparse reconstruction</small></span
             ></label
           >
           <label class="mode"
-            ><input type="radio" name="mode" value="full" /><span
+            ><input type="radio" name="mode" value="full" checked /><span
               ><b>Full survey</b
               ><small
                 >2 cm target · map, dense cloud, textured model and surface heights</small
               ></span
             ></label
           >
-          <button class="primary" id="run" disabled>Build orthophoto</button>
+          <label class="inline"
+            ><input id="auto" type="checkbox" /> Start after a successful import</label
+          ><button class="primary" id="run" disabled>Build full survey</button>
           <p id="phase" role="status"></p>
           <details id="logs" hidden>
             <summary>Processing log</summary>
             <pre id="log"></pre>
           </details>
+          <p id="stale" role="status"></p>
           <div id="outputs"></div>
         </section>
         <div class="right">
           <section class="card map">
-            <div class="bar">
-              <h2 id="mapTitle">Capture grid</h2>
-              <div id="tools" hidden>
-                <label><input id="markers" type="checkbox" checked /> Photos</label
-                ><button id="fit">Fit view</button>
+            <div class="inline views" id="views" hidden>
+              <button id="mapTab" aria-pressed="true">Orthophoto</button
+              ><button id="cloudTab" aria-pressed="false">3D point cloud</button
+              ><button id="resetView">Fit view</button>
+            </div>
+            <div id="geo" hidden>
+              <div id="globe"></div>
+              <div id="editor" class="editor"></div>
+            </div>
+            <div id="flat">
+              <div class="bar">
+                <h2 id="mapTitle">Capture grid</h2>
+                <div id="tools" hidden>
+                  <label><input id="markers" type="checkbox" checked /> Photos</label
+                  ><button id="fit">Fit view</button>
+                </div>
+                <span id="sample">Spacing guide</span>
               </div>
-              <span id="sample">Spacing guide</span>
+              <div id="panel">
+                <svg
+                  id="diagram"
+                  viewBox="0 0 650 342"
+                  aria-label="Illustrative capture spacing"
+                ></svg>
+                <div id="map" hidden></div>
+                <img id="fallback" hidden alt="Orthophoto preview" />
+                <div id="legend">Illustration only · Flat ground</div>
+              </div>
+              <div id="stats"></div>
+              <div id="georef" hidden>
+                <b id="location"></b
+                ><small>Camera GPS · Verify against known landmarks before measuring.</small>
+                <div class="inline">
+                  <button id="compare">Check aerial alignment</button
+                  ><small>Optional · sends the map extent to USGS</small>
+                </div>
+                <div id="comparison" role="status"></div>
+                <label id="blendLabel" hidden
+                  >Aerial imagery ↔ Drone map
+                  <input type="range" id="blend" min="0" max="100" value="55"
+                /></label>
+                <div class="inline" id="matched" hidden>
+                  <label><input type="checkbox" id="correct" /> Preview suggested shift</label
+                  ><button id="align">Create aligned copies</button>
+                </div>
+                <div id="adjusted"></div>
+              </div>
             </div>
-            <div id="panel">
-              <svg
-                id="diagram"
-                viewBox="0 0 650 342"
-                aria-label="Illustrative capture spacing"
-              ></svg>
-              <div id="map" hidden></div>
-              <img id="fallback" hidden alt="Orthophoto preview" />
-              <div id="legend">Illustration only · Flat ground</div>
+          </section>
+          <section class="card media" id="gallery" hidden>
+            <div class="bar">
+              <h2>Review media</h2>
+              <span id="included"></span>
             </div>
-            <div id="stats"></div>
+            <div class="inline">
+              <input
+                id="search"
+                type="search"
+                placeholder="Find a file"
+                aria-label="Find a file"
+              /><select id="filter" aria-label="Filter photos">
+                <option value="all">All media</option>
+                <option value="gps">Missing GPS</option>
+                <option value="video">Video frames</option>
+                <option value="excluded">Excluded</option>
+              </select>
+              <button id="include">Include results</button
+              ><button id="exclude">Exclude results</button>
+            </div>
+            <div id="grid"></div>
+            <div class="inline">
+              <button id="previous">← Back</button><span id="pages"></span
+              ><button id="next">Next →</button>
+            </div>
+            <small
+              >Uncheck unwanted frames before rebuilding. Open any thumbnail to inspect the
+              original.</small
+            >
           </section>
           <section class="card planner">
             <div class="bar">

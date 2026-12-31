@@ -1,0 +1,74 @@
+.editor {
+  padding: 16px 20px;
+  border-top: 1px solid #d9e0dc;
+  font: 14px/1.5 system-ui;
+  color: #173c32;
+}
+.editor .edit-row,
+.editor .sources {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.editor label {
+  display: block;
+  color: #405d53;
+  font-size: 13px;
+}
+.editor select,
+.editor input[type='number'],
+.editor button {
+  display: block;
+  border: 1px solid #ccd9d2;
+  background: white;
+  padding: 7px 10px;
+  color: #173c32;
+  border-radius: 8px;
+  font: 600 13px/1.5 system-ui;
+  margin: 3px 0;
+  cursor: pointer;
+}
+.editor input[type='number'] {
+  max-width: 84px;
+  cursor: text;
+}
+.editor button:disabled {
+  opacity: 0.45;
+}
+.editor button.export {
+  padding: 10px 15px;
+  background: #176148;
+  color: white;
+  border: 0;
+}
+#countEdit,
+#saved {
+  font-size: 13px;
+  color: #526960;
+}
+#trace {
+  margin: 12px 0;
+  background: #eff5ec;
+  padding: 12px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.sources label {
+  display: block;
+  font-size: 12px;
+  width: 128px;
+  cursor: pointer;
+}
+.camera {
+  display: block;
+  height: 72px;
+  width: 128px;
+  background: url(cameras.webp) no-repeat;
+  background-size: 300% 600%;
+  border-radius: 6px;
+}
+.sources label:has(input:not(:checked)) .camera {
+  opacity: 0.38;
+}

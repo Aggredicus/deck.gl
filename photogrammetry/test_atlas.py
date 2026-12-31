@@ -9,6 +9,8 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+import alignment, review, media, laspy, cv2, struct
+import numpy as np
 import engine
 import server
 from osgeo import gdal, osr
@@ -156,6 +158,102 @@ class AtlasTests(unittest.TestCase):
         with patch.object(server, 'ROOT', self.root):
             server.restore()
         self.assertEqual(server.read(self.project)['runs']['quick']['status'], 'interrupted')
+
+    def test_video_with_timed_dji_gps(self):
+        clip = self.root / 'trip.avi'
+        writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*'MJPG'), 10, (160, 120))
+        self.assertTrue(writer.isOpened())
+        for n in range(30):
+            writer.write(np.full((120, 160, 3), n * 6, dtype='u1'))
+        writer.release()
+        subtitle = self.root / 'trip.srt'
+        subtitle.write_text(
+            ''.join(
+                f'{i}\n00:00:0{i},000 --> 00:00:0{i + 1},000\n[latitude: 42.01] [longitude: -85.1{i}] [abs_alt: 165.4]\n\n'
+                for i in range(3)
+            )
+        )
+        state = {'photos': []}
+        media.ingest(self.project, subtitle, 'Trip.SRT', 1, state, self.root)
+        result = media.ingest(self.project, clip, 'trip.AVI', 1, state, self.root)
+        self.assertEqual(result['added'], 3)
+        self.assertAlmostEqual(state['photos'][2]['point'][0], -85.12)
+        self.assertEqual(state['photos'][1]['seconds'], 1)
+        self.assertIsNone(media.gps_at(([1], [(42, 18, 0)]), 5))
+        self.assertIsNone(media.gps_at(([], []), 0))
+
+    def test_selected_workspace(self):
+        files = ['frame-000001.jpg', 'frame-000002.jpg']
+        for name in files:
+            (self.images / name).write_bytes(b'original')
+        workspace = self.project / 'versions' / 'test'
+        engine.prepare(self.project, 'full', {files[0]}, workspace)
+        self.assertEqual([p.name for p in (workspace / 'full/images').iterdir()], [files[0]])
+        state = {
+            'photos': [{'file': name, 'point': None, 'size': [1, 1]} for name in files],
+            'runs': {'full': {'status': 'complete', 'inputs': files}},
+        }
+        server.write(self.project, state)
+        url = '/api/' + self.project.name + '/selection'
+        status, updated = self.request(
+            url, json.dumps(dict(files=[files[0]], excluded=True)).encode()
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(updated['runs']['full']['stale'])
+        self.assertEqual(len(server.included(updated)), 1)
+        self.assertTrue((self.images / files[0]).exists())
+
+    def test_mvsi_drops_ambiguous_points(self):
+        header = struct.pack('<4sIIQQ', b'MVSI', 7, 0, 0, 2)
+        for name in [b'frame-000005.jpg.tif', b'frame-000001.jpg.tif']:
+            header += struct.pack('<Q', len(name)) + name + bytes(8 + 28 + 8)
+        vertex = struct.pack('<fffQIfIf', 1, 2, 3, 2, 0, 0.5, 1, 0.3)
+
+        def decode(n):
+            buf = io.BytesIO(header + struct.pack('<Q', n) + vertex * n)
+            return review.observations(buf, {(1000, 2000, 3000): 4}, [0.001] * 3, [0] * 3)
+
+        self.assertEqual(decode(1), {4: ['frame-000005.jpg', 'frame-000001.jpg']})
+        self.assertEqual(decode(2), {})
+
+    def test_cloud_masks_and_alignment(self):
+        folder = self.project / 'full'
+        path = folder / engine.PRODUCTS['cloud']
+        path.parent.mkdir(parents=True)
+        las = laspy.create(point_format=3)
+        las.x = np.array([500000.0, 500001.0, 500002.0, 500003.0])
+        las.y = np.full(4, 4700000.0)
+        las.z = np.arange(4, dtype=float)
+        las.write(path)
+        meta = review.build(folder)
+        self.assertEqual(meta['linked'], 0)
+        result = review.clean(
+            folder,
+            dict(
+                threshold=256,
+                low=1,
+                high=2,
+                strokes=[dict(i=2, r=0, keep=False), dict(i=3, r=0, keep=True)],
+            ),
+        )
+        self.assertEqual(result['kept'], 2)
+        np.testing.assert_allclose(laspy.read(folder / 'cleaned.laz').z, [1, 3])
+        self.assertEqual(len(laspy.read(path).points), 4)
+        (folder / 'alignment.json').write_text('{"fit":{"east":2,"north":-4}}')
+        alignment.aligned(folder, dict(files={'cloud': 1}, info={'ortho': {'epsg': '32616'}}))
+        shifted = laspy.read(folder / 'cloud.laz')
+        np.testing.assert_allclose(np.array(shifted.x) - las.x, 2)
+        np.testing.assert_allclose(np.array(shifted.y) - las.y, -4)
+        with self.assertRaises(ValueError):
+            review.clean(folder, dict(threshold=256, low=5, strokes=[]))
+
+    def test_alignment_accept_and_reject(self):
+        image = np.random.default_rng(32).integers(0, 256, (480, 480, 3), dtype='u1')
+        reference = cv2.warpAffine(image, np.float32([[1, 0, 4], [0, 1, -6]]), (480, 480))
+        fit = alignment.estimate(image, reference)
+        np.testing.assert_allclose(fit['pixels'], [4, -6], atol=0.2)
+        self.assertIsNone(alignment.estimate(image, np.zeros_like(image)))
+        self.assertIsNone(alignment.estimate(image, np.rot90(image)))
 
 
 if __name__ == '__main__':

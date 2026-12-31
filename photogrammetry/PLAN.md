@@ -11,7 +11,7 @@
 
 ## Scope
 
-This version serves one local operator with original RGB JPEGs. It does not pilot the drone, measure overlap from image content before reconstruction, process video or ingest surveyed control points. Cloud and mesh inspection uses external viewers. The included tests cover file and metadata checks. Header checks alone cannot establish geometric quality.
+The local app samples videos and reads timed DJI coordinates, preserves the selected input list for each build, and joins LAZ coordinates to unique OpenMVS observations at LAS precision. Density filtering uses robust neighbor distances. Optional US imagery matching requires distributed mutual features and a near-unit scale. Only horizontal offsets can be applied to copies. Independently verify the results in the field. Mesh inspection uses an external viewer.
 
 ## Reproduction
 

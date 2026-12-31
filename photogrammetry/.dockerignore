@@ -1,6 +1,9 @@
 *
 !Dockerfile
 !engine.py
+!media.py
+!review.py
+!alignment.py
 !server.py
 !test_atlas.py
 !static/
