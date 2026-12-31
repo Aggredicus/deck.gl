@@ -5,7 +5,13 @@ on:
   push:
     branches:
     - master
+    paths-ignore:
+      - 'photogrammetry/**'
+      - 'README.md'
   pull_request:
+    paths-ignore:
+      - 'photogrammetry/**'
+      - 'README.md'
   merge_group:
     types: [checks_requested]
     branches: [master]

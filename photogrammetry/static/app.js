@@ -4,13 +4,15 @@ import {prescanJpegs} from './exif.js';
 /** Local survey controls, flight diagnostics, map tools and gallery state. */
 const el = id => document.getElementById(id);
 const modes = [...document.querySelectorAll('input[name=mode]')];
+const modeNames = {ortho: 'Orthophoto', quick: 'Quick preview', full: 'Full survey'};
 const products = {
+  mosaic: 'Stitched image · TIFF (no GPS)',
   ortho: 'Orthophoto · GeoTIFF',
   cloud: 'Point cloud · LAZ',
   model: 'Textured 3D · GLB',
   surface: 'Surface · GeoTIFF',
   report: 'Quality report · PDF',
-  preview: 'Preview · PNG',
+  preview: 'Screen preview · PNG',
   pgw: 'World file · PGW',
   registration: 'Terrain registration · JSON',
   dsmpreview: 'Surface preview · PNG'
@@ -47,6 +49,7 @@ let survey,
   lightboxIndex = -1,
   dragDepth = 0;
 
+const relativePaths = new WeakMap();
 const selected = () => modes.find(item => item.checked).value;
 const endpoint = () => `/api/${survey.id}`;
 const points = () => survey?.photos.filter(photo => photo.point && !photo.excluded) || [];
@@ -147,6 +150,10 @@ function photoOrder(list) {
 }
 
 /** Persist calculator preferences locally so the next flight starts where you left off. */
+function cameraPreset() {
+  return [...el('preset').options].find(o => Number(o.value) === Number(el('angle').value));
+}
+
 function loadCalcPrefs() {
   try {
     const saved = JSON.parse(localStorage.getItem('atlas-calc') || 'null');
@@ -155,7 +162,7 @@ function loadCalcPrefs() {
       if (saved[id] != null) el(id).value = saved[id];
     }
     if (saved.height != null) el('flightHeight').value = saved.height;
-    const match = [...el('preset').options].find(o => o.value === String(el('angle').value));
+    const match = cameraPreset();
     el('preset').value = match ? match.value : 'custom';
   } catch {}
 }
@@ -294,7 +301,7 @@ function buildMapLayers(image, dsmImage, bounds, allPhotos) {
         maxZoom: 19,
         tileSize: 256,
         renderSubLayers: props => {
-          const {west, south, east, north} = props.tile.boundingBox;
+          const [[west, south], [east, north]] = props.tile.boundingBox;
           return new deck.BitmapLayer(props, {
             data: null,
             image: props.data,
@@ -445,6 +452,44 @@ function draw(fit = false) {
   const data = points();
   const run = survey?.runs[selected()];
   const bounds = run?.info?.bounds;
+  el('osmCredit').hidden = true;
+  el('qualityBar').hidden = true;
+  const sheet = el('contactSheet');
+  sheet.hidden = true;
+  if (allPhotos.length && !bounds && !data.length && !run?.files?.mosaic) {
+    viewer?.finalize();
+    viewer = mapKey = lastViewState = null;
+    for (const id of ['map', 'diagram', 'tools', 'scaleBar', 'sample', 'measureBar', 'fallback']) {
+      el(id).hidden = true;
+    }
+    el('mapTitle').textContent = 'Photo preview';
+    el('legend').textContent = 'Photos before stitching · no map position';
+    if (sheet.dataset.key !== `${survey.id}/${allPhotos.length}/${selectionVersion}`) {
+      sheet.dataset.key = `${survey.id}/${allPhotos.length}/${selectionVersion}`;
+      sheet.replaceChildren(...allPhotos.filter(p => !p.excluded).slice(0, 6).map(p => {
+        const img = document.createElement('img');
+        img.src = `${endpoint()}/thumb/${p.file}`;
+        img.alt = p.name || p.file;
+        return img;
+      }));
+    }
+    sheet.hidden = false;
+    stats([[allPhotos.length, 'Imported'], [allPhotos.filter(p => !p.excluded).length, 'Selected'], ['Local', 'Image space']]);
+    return;
+  }
+  if (run?.files?.mosaic) {
+    viewer?.finalize();
+    viewer = mapKey = lastViewState = null;
+    for (const id of ['map', 'diagram', 'tools', 'scaleBar', 'sample', 'measureBar']) el(id).hidden = true;
+    el('mapTitle').textContent = 'Stitched image';
+    el('legend').textContent = 'Local image · location and scale unknown';
+    const preview = el('fallback');
+    preview.hidden = !run.files.preview;
+    if (run.files.preview) preview.src = `${endpoint()}/${selected()}/preview`;
+    const {width, height} = run.info.mosaic;
+    stats([[`${width} × ${height}`, 'Image pixels'], [run.info.alignment?.used ?? '—', 'Aligned'], ['Unknown', 'Map scale']]);
+    return;
+  }
   const image = bounds ? `${endpoint()}/${selected()}/preview` : null;
   const dsmImage = bounds && run?.extras?.dsmpreview ? `${endpoint()}/${selected()}/dsmpreview` : null;
   const key = [
@@ -515,7 +560,9 @@ function draw(fit = false) {
     el('qualityBar').hidden = true;
   }
 
+  el('osmCredit').hidden = !el('basemapToggle').checked;
   const refreshLayers = () => {
+    el('osmCredit').hidden = !el('basemapToggle').checked;
     if (viewer) viewer.setProps({layers: buildMapLayers(image, dsmImage, bounds, allPhotos)});
   };
   el('markers').onchange =
@@ -530,7 +577,7 @@ function draw(fit = false) {
     refreshLayers();
     return;
   }
-  const refit = fit || key.split('/')[0] !== mapKey?.split('/')[0] || !lastViewState;
+  const refit = fit || !viewer || Boolean(image && key !== mapKey) || key.split('/')[0] !== mapKey?.split('/')[0] || !lastViewState;
   mapKey = key;
   if (refit && !image) el('markers').checked = true;
   el('legend').textContent = surfaceMode && dsmRange
@@ -659,7 +706,7 @@ function renderDiagnostics() {
     addRow(`${d.blurryFiles.length} soft/blurry photos detected`, true, d.blurryFiles, 'Exclude blurry');
   }
   if (d.missingGpsFiles?.length) {
-    addRow(`${d.missingGpsFiles.length} missing GPS tags`, true, d.missingGpsFiles, 'Exclude no-GPS');
+    addRow(`${d.missingGpsFiles.length} without GPS · kept for stitching`, false);
   }
   const infoBits = [];
   if (d.estimatedGsdCm) infoBits.push(`~${d.estimatedGsdCm} cm/px est.`);
@@ -676,7 +723,7 @@ function notifyCompletion(state) {
     const prev = lastStatus[key];
     lastStatus[key] = run.status;
     if (prev === 'running' && run.status !== 'running') {
-      const label = `${state.name}: ${m === 'quick' ? 'Orthophoto' : 'Full survey'} ${run.status}`;
+      const label = `${state.name}: ${modeNames[m]} ${run.status}`;
       document.title = `Field Atlas · ${label}`;
       if ('Notification' in window && Notification.permission === 'granted') {
         new Notification(label);
@@ -701,12 +748,24 @@ function render() {
   const activeMode = survey?.activeMode;
   const locked = Boolean(activeMode) || Object.values(survey?.runs || {}).some(r => r.status === 'running');
   const count = survey?.photos.filter(p => !p.excluded).length || 0;
+  const local = count > 0 && survey.positioned === false;
+  el('resolutionRow').hidden = local;
+  el('locationMode').textContent = !count
+    ? 'GPS optional. Add photos to see available outputs.'
+    : local
+      ? 'Image only · no reliable GPS. Download a TIFF and PNG without location or scale. For mapped output, try original camera JPEGs with GPS at 3 or more locations.'
+      : 'GPS detected · check the finished GeoTIFF against known landmarks.';
+  for (const item of modes) item.disabled = item.value === 'full' && local && !survey.runs.full;
+  if (local && mode === 'full' && !run) {
+    modes.find(item => item.value === 'ortho').checked = true;
+    return render();
+  }
 
   // Banner when another mode is running
   if (activeMode && activeMode !== mode) {
     el('banner').hidden = false;
     const msg = document.createElement('span');
-    msg.textContent = `${activeMode === 'quick' ? 'Quick orthophoto' : 'Full survey'} is currently running.`;
+    msg.textContent = `${modeNames[activeMode]} is currently running.`;
     const jump = document.createElement('button');
     jump.textContent = 'View active run';
     jump.onclick = () => {
@@ -722,7 +781,7 @@ function render() {
   el('stale').textContent = run?.stale
     ? 'Selection changed. These files reflect the previous build. Rebuild to apply changes.'
     : '';
-  for (const id of ['auto', 'folder', 'import', 'boundaryBtn', 'clearBoundary', 'resolution', 'autoBoundary']) {
+  for (const id of ['auto', 'folder', 'import', 'boundaryBtn', 'clearBoundary', 'resolution', 'autoBoundary', 'height', 'preset', 'angle']) {
     if (el(id)) el(id).disabled = uploading || locked;
   }
   el('interval').disabled = uploading;
@@ -767,6 +826,8 @@ function render() {
     ...(survey?.errors || []),
     ...(survey?.warnings || []),
     ...(run?.errors || []),
+    run?.info?.renderWarning,
+    run?.info?.clipError,
     run?.info?.previewError
   ]
     .filter(Boolean)
@@ -774,11 +835,10 @@ function render() {
   const busy = survey?.busy && !running;
   const runOptsMatch =
     complete &&
-    (!run.options ||
-      (run.options.resolution === el('resolution').value &&
-        Boolean(run.options.autoBoundary) === el('autoBoundary').checked));
+    (local || (String(run.options?.resolution ?? 'auto') === el('resolution').value &&
+      Boolean(run.options?.autoBoundary) === el('autoBoundary').checked));
   el('run').disabled =
-    uploading || !survey || (!running && (!!survey.errors?.length || busy || runOptsMatch));
+    uploading || !survey || (!running && local && mode === 'full') || (!running && (!!survey.errors?.length || busy || runOptsMatch));
   el('run').textContent = running
     ? 'Stop processing'
     : busy
@@ -791,28 +851,45 @@ function render() {
             ? complete
               ? 'Rebuild with new settings'
               : 'Retry processing'
-            : mode === 'quick'
-              ? 'Build orthophoto'
-              : 'Build full survey';
+            : mode === 'ortho' && local
+              ? 'Stitch photos'
+              : `Build ${modeNames[mode].toLowerCase()}`;
   const alignment = run?.info?.alignment;
   if (alignment && (alignment.used < run.inputCount || alignment.components > 1)) {
     el('checks').textContent += ' Check for missing coverage or separate reconstructions.';
   }
   const prog = run?.progress;
-  const seconds = run ? Math.max(0, Math.round((run.ended || Date.now() / 1000) - run.started)) : 0;
+  const seconds = run?.started ? Math.max(0, Math.round((run.ended || Date.now() / 1000) - run.started)) : 0;
   el('runProgress').hidden = !run;
   if (run) {
     const pct = running ? prog?.percent ?? 5 : run.status === 'complete' ? 100 : prog?.percent ?? 0;
     el('runProgressFill').style.width = `${pct}%`;
-    const eta =
-      running && pct >= 12 && seconds >= 10
-        ? ` · ~${Math.max(1, Math.round((seconds * (100 - pct)) / pct / 60))}m left`
-        : '';
+    const eta = running ? ' · You can close this tab and reopen the survey later.' : '';
     el('phase').textContent = `${running ? prog?.label || 'Processing' : run.status} (${pct}%) · ${Math.floor(seconds / 60)}m ${seconds % 60}s${eta}`;
   }
   el('logs').hidden = !run?.log;
   el('log').textContent = run?.log || '';
   el('log').scrollTop = el('log').scrollHeight;
+  const canClip = run?.files?.ortho && survey.boundary && !run.stale && !locked &&
+    (!run.info?.clipped || JSON.stringify(run.boundary) !== JSON.stringify(survey.boundary));
+  el('clipMap').hidden = !canClip;
+  el('clipMap').onclick = async () => {
+    const id = survey.id;
+    el('clipMap').disabled = true;
+    el('clipMap').textContent = 'Clipping a copy…';
+    try {
+      await request(`${endpoint()}/${mode}/clip`, JSON.stringify({started: run.started}));
+      if (id === survey?.id) {
+        message();
+        await openSurvey(id, false);
+      }
+    } catch (error) {
+      if (id === survey?.id) message(error.message);
+    } finally {
+      el('clipMap').textContent = 'Apply boundary to existing map';
+      el('clipMap').disabled = false;
+    }
+  };
   el('outputs').replaceChildren();
   if (alignment) {
     const summary = document.createElement('small');
@@ -833,21 +910,36 @@ function render() {
     link.href = `${endpoint()}/${mode}/${key}`;
     link.download = '';
     link.textContent = products[key];
+    const raster = run.info?.[key];
+    if ((key === 'ortho' || key === 'mosaic') && raster) {
+      link.title = 'Download at full resolution';
+      link.textContent += ` · ${raster.width} × ${raster.height} px`;
+    }
     const note = document.createElement('span');
     note.textContent = `${mb(size)} ↓`;
     link.append(note);
-    el('outputs').append(link);
+    if (key === 'ortho' || key === 'mosaic') {
+      link.className = 'main-download';
+      el('outputs').prepend(link);
+    } else el('outputs').append(link);
   }
   for (const [key, size] of Object.entries(run?.extras || {})) {
     if (!extraLabels[key]) continue;
     const link = document.createElement('a');
     link.href = `${endpoint()}/${mode}/${key}`;
     link.download = '';
-    link.textContent = extraLabels[key];
+    const oldClip = key.endsWith('clipped') &&
+      JSON.stringify(run.boundary) !== JSON.stringify(survey.boundary);
+    link.textContent = extraLabels[key] + (oldClip ? ' · previous boundary' : '');
     const note = document.createElement('span');
     note.textContent = `${mb(size)} ↓`;
     link.append(note);
     el('outputs').append(link);
+  }
+  if (run?.files?.mosaic) {
+    const note = document.createElement('small');
+    note.textContent = 'For visual planning only. Do not measure distances or place on a basemap without control points.';
+    el('outputs').append(note);
   }
   if (run?.files?.ortho) {
     const note = document.createElement('small');
@@ -870,6 +962,8 @@ async function openSurvey(id, reset = true) {
     survey = result;
     if (survey) notifyCompletion(survey);
     if (reset) {
+      heightEdited = false;
+      el('lightbox').hidden = true;
       page = 0;
       surfaceMode = false;
       measurePts = [];
@@ -883,10 +977,17 @@ async function openSurvey(id, reset = true) {
       const h = survey?.height || Number(el('height').value) || 32;
       el('flightHeight').value = h;
       el('height').value = h;
+      if (survey) {
+        el('angle').value = survey.fov ?? 82.1;
+        el('preset').value = cameraPreset()?.value ?? 'custom';
+      }
       el('resolution').value = survey?.resolution || 'auto';
       el('autoBoundary').checked = Boolean(survey?.autoBoundary);
       const active = modes.find(m => survey?.runs[m.value]?.status === 'running');
-      const preferred = active || modes[survey?.runs.full && !survey?.runs.quick ? 1 : 0];
+      const latest = modes.filter(m => survey?.runs[m.value]).sort(
+        (a, b) => survey.runs[b.value].started - survey.runs[a.value].started
+      )[0];
+      const preferred = active || latest || modes[0];
       preferred.checked = true;
       el('history').value = id;
       localStorage.setItem('atlas-id', id);
@@ -925,30 +1026,43 @@ async function historyList() {
 async function saveSettings(patch) {
   if (!survey) return;
   try {
-    survey = await request(`${endpoint()}/settings`, JSON.stringify(patch));
+    const id = survey.id;
+    const updated = await request(`${endpoint()}/settings`, JSON.stringify(patch));
+    if (survey?.id !== id) return false;
+    survey = updated;
     await historyList();
     render();
     message();
+    return true;
   } catch (err) {
     message(err.message);
+    return false;
   }
+}
+
+async function createSurvey() {
+  const name = el('name').value.trim() || 'Survey ' + new Date().toLocaleString();
+  survey = await request('/api', JSON.stringify({
+    name,
+    height: Number(el('flightHeight').value) || 32,
+    fov: Number(el('angle').value) || 82.1,
+    resolution: el('resolution').value,
+    autoBoundary: el('autoBoundary').checked
+  }));
+  localStorage.setItem('atlas-id', survey.id);
+  await historyList();
 }
 
 /** Handle a GeoJSON boundary polygon upload. */
 async function importBoundary(file) {
   try {
+    el('upload').textContent = '';
     const raw = JSON.parse(await file.text());
-    if (!survey) {
-      const name = el('name').value.trim() || 'Survey ' + new Date().toLocaleString();
-      survey = await request(
-        '/api',
-        JSON.stringify({name, height: Number(el('flightHeight').value) || 32})
-      );
-      localStorage.setItem('atlas-id', survey.id);
-      await historyList();
-    }
-    await saveSettings({boundary: raw});
+    if (!raw || typeof raw !== 'object') throw Error('Choose a GeoJSON polygon.');
+    if (!survey) await createSurvey();
+    if (!(await saveSettings({boundary: raw}))) return false;
     el('upload').textContent = `Boundary loaded from ${file.name}.`;
+    return true;
   } catch (err) {
     message(`Could not load boundary: ${err.message}`);
   }
@@ -958,8 +1072,11 @@ async function importBoundary(file) {
 async function upload(input) {
   const files = [...input];
   if (el('import').disabled || uploading || !files.length) return;
-  const geoFiles = files.filter(f => /\.(geojson|json)$/i.test(f.name));
-  if (geoFiles.length) await importBoundary(geoFiles[0]);
+  const geoFiles = files.filter(f => /\.geojson$/i.test(f.name) ||
+    (files.length === 1 && /\.json$/i.test(f.name)));
+  if (geoFiles.length > 1) message('Multiple boundaries found. Add one separately.');
+  const boundaryOK = !geoFiles.length || (geoFiles.length === 1 && await importBoundary(geoFiles[0]));
+  const boundaryError = boundaryOK ? '' : el('error').textContent;
   const mediaFiles = files
     .filter(f => /\.(jpe?g|mp4|mov|m4v|webm|avi|mkv|srt)$/i.test(f.name))
     .sort((a, b) => Number(/\.srt$/i.test(b.name)) - Number(/\.srt$/i.test(a.name)));
@@ -987,25 +1104,17 @@ async function upload(input) {
     const pre = await prescanJpegs(mediaFiles);
     if (pre.total && !pre.invalid && pre.relAlts.length) {
       const med = [...pre.relAlts].sort((a, b) => a - b)[Math.floor(pre.relAlts.length / 2)];
-      if (!survey && med > 1 && med <= 500) {
+      if (!survey && !heightEdited && med > 1 && med <= 500) {
         el('flightHeight').value = Math.round(med * 10) / 10;
         el('height').value = el('flightHeight').value;
       }
     }
-    if (!survey) {
-      const name = el('name').value.trim() || 'Survey ' + new Date().toLocaleString();
-      survey = await request(
-        '/api',
-        JSON.stringify({name, height: Number(el('flightHeight').value) || 32})
-      );
-      localStorage.setItem('atlas-id', survey.id);
-      await historyList();
-    }
+    if (!survey) await createSurvey();
     for (const [index, file] of mediaFiles.entries()) {
       if (cancel) break;
       el('upload').textContent = `Importing ${index + 1} of ${mediaFiles.length} · ${file.name}`;
       try {
-        const name = file.webkitRelativePath || file.name;
+        const name = relativePaths.get(file) || file.webkitRelativePath || file.name;
         const result = await request(`${endpoint()}/photo`, file, {
           'X-Name': encodeURIComponent(name),
           'X-Interval': el('interval').value
@@ -1031,7 +1140,7 @@ async function upload(input) {
       cancel && 'Batch stopped',
       added && `${added} frames added`,
       srtCount && `${srtCount} SRT subtitle${srtCount === 1 ? '' : 's'} loaded (${srtPositions} GPS fixes)`,
-      duplicates && `${duplicates} duplicates skipped`,
+      duplicates && `${duplicates} duplicate${duplicates === 1 ? '' : 's'} skipped`,
       skippedExt > 0 && `${skippedExt} unsupported files skipped`,
       rejected.length && `${rejected.length} rejected: ${rejected.slice(0, 3).join('; ')}`
     ].filter(Boolean);
@@ -1040,9 +1149,10 @@ async function upload(input) {
       await historyList();
       await openSurvey(survey.id, false);
     } else render();
-    if (el('auto').checked && added && !cancel && !rejected.length) {
-      if (survey?.warnings?.length) {
-        el('upload').textContent += ` · Auto-start paused: ${survey.warnings[0]} Review and click ${el('run').textContent}.`;
+    if (!boundaryOK) message(`Photos kept. Boundary skipped. ${boundaryError}`);
+    if (boundaryOK && el('auto').checked && added && !cancel && !rejected.length) {
+      if (survey?.warnings?.length || !survey?.positioned) {
+        el('upload').textContent += ` · Auto-start paused: ${survey.warnings?.[0] || 'Check location data.'} Review and click ${el('run').textContent}.`;
       } else if (!el('run').disabled) {
         el('run').click();
       }
@@ -1066,8 +1176,8 @@ el('run').onclick = async () => {
     const body = stop
       ? ''
       : JSON.stringify({
-          resolution: el('resolution').value,
-          autoBoundary: el('autoBoundary').checked
+          resolution: survey.positioned ? el('resolution').value : 'auto',
+          autoBoundary: survey.positioned && el('autoBoundary').checked
         });
     await request(`${endpoint()}/${stop ? 'stop' : 'start'}/${mode}`, body);
   } catch (error) {
@@ -1116,7 +1226,9 @@ el('pruneBtn').onclick = async () => {
 el('name').onchange = () => {
   if (survey && el('name').value.trim()) saveSettings({name: el('name').value.trim()});
 };
+let heightEdited = false;
 el('flightHeight').oninput = () => {
+  heightEdited = true;
   el('height').value = el('flightHeight').value;
   plan();
 };
@@ -1125,6 +1237,7 @@ el('flightHeight').onchange = () => {
   if (survey && v >= 1 && v <= 500) saveSettings({height: v});
 };
 el('height').oninput = () => {
+  heightEdited = true;
   el('flightHeight').value = el('height').value;
   plan();
 };
@@ -1144,10 +1257,16 @@ el('preset').onchange = () => {
   if (el('preset').value !== 'custom') {
     el('angle').value = el('preset').value;
     plan();
+    el('angle').onchange();
+  }
+};
+el('angle').onchange = () => {
+  if (survey && el('angle').value && el('angle').validity.valid) {
+    saveSettings({fov: Number(el('angle').value)});
   }
 };
 el('angle').oninput = () => {
-  const match = [...el('preset').options].find(o => o.value === String(Number(el('angle').value)));
+  const match = cameraPreset();
   el('preset').value = match ? match.value : 'custom';
   plan();
 };
@@ -1180,12 +1299,38 @@ window.addEventListener('dragleave', () => {
   dragDepth = Math.max(0, dragDepth - 1);
   if (!dragDepth) el('dropOverlay').hidden = true;
 });
-window.addEventListener('drop', e => {
+async function readEntry(entry, files) {
+  if (entry.isFile) {
+    const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    relativePaths.set(file, entry.fullPath.replace(/^\//, ''));
+    files.push(file);
+    return;
+  }
+  const reader = entry.createReader();
+  while (true) {
+    const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    if (!batch.length) return;
+    for (const child of batch) await readEntry(child, files);
+  }
+}
+
+window.addEventListener('drop', async e => {
   if (!e.dataTransfer?.types?.includes('Files')) return;
   e.preventDefault();
   dragDepth = 0;
   el('dropOverlay').hidden = true;
-  upload(e.dataTransfer.files);
+  if (uploading || el('import').disabled) return message('Wait for the current batch or build to finish.');
+  const entries = [...e.dataTransfer.items].map(item => item.webkitGetAsEntry?.());
+  if (!entries.some(item => item?.isDirectory)) return upload(e.dataTransfer.files);
+  const files = [];
+  try {
+    el('upload').textContent = 'Reading folder…';
+    for (const entry of entries) if (entry) await readEntry(entry, files);
+    if (!files.length) throw Error('No readable files found.');
+    await upload(files);
+  } catch (error) {
+    message(`Could not read folder. Try Add folder. ${error.message}`);
+  }
 });
 
 loadCalcPrefs();
@@ -1424,7 +1569,7 @@ function renderAlignedLinks(url, run) {
 
 function reviewPanel(run) {
   const key = [survey?.id, selected(), run?.started, run?.ended].join('/');
-  const url = `${endpoint()}/${selected()}`;
+  const url = run ? `${endpoint()}/${selected()}` : null;
   el('dsmTab').hidden = !run?.extras?.dsmpreview;
   el('views').hidden = !run?.files?.cloud && !run?.extras?.dsmpreview;
   if (reviewKey === key) {
@@ -1551,7 +1696,7 @@ el('cloudTab').onclick = async () => {
       meta,
       key,
       initialRecipe: savedRecipe?.recipe || null,
-      saveRecipe: recipe => analyze('recipe', {recipe}).catch(() => {}),
+      saveRecipe: recipe => analyze('recipe', {recipe}).catch(err => message(`Edits saved in this browser only. ${err.message}`)),
       onTrace: () => analyze('trace'),
       inspect: async (p, panel) => {
         const details = await analyze('pick', {index: p.i});

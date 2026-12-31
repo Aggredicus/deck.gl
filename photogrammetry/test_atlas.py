@@ -85,19 +85,76 @@ class AtlasTests(unittest.TestCase):
         self.assertEqual(photo['point'], [-85.25, 43.5])
         self.assertEqual(photo['size'], [32, 24])
         self.assertEqual(photo, engine.inspect_photo(path))
-        self.assertTrue(engine.check_flight([photo] * 6)[0])
+        self.assertFalse(engine.has_control([photo] * 6))
         path.write_bytes(b'invalid')
         with self.assertRaises(OSError):
             engine.inspect_photo(path)
 
     def test_missing_tags_and_spread(self):
         batch = [{'point': None, 'size': [1, 1]} for _ in range(5)]
-        self.assertTrue(engine.check_flight(batch)[0])
+        errors, warnings = engine.check_flight(batch)
+        self.assertFalse(errors)
+        self.assertIn('without GPS', warnings[0])
+        self.assertTrue(engine.check_flight(batch[:4])[0])
         for i in range(3):
             batch[i]['point'] = [-85, 42 + i * 0.02]
         errors, warnings = engine.check_flight(batch)
         self.assertFalse(errors)
         self.assertEqual(len(warnings), 2)
+
+    def test_xmp_gps_fallback(self):
+        path = self.images / 'frame-000001.jpg'
+        Image.new('RGB', (32, 24)).save(path)
+        original = path.read_bytes()
+        for tag in ('GpsLongitude', 'GpsLongtitude'):
+            xml = (f'<x:xmpmeta drone-dji:{tag}="-85.671234567" '
+                   'drone-dji:GpsLatitude="+42.913456789"></x:xmpmeta>').encode()
+            path.write_bytes(original[:2] + b'\xff\xe1' + struct.pack('>H', len(xml) + 2) + xml + original[2:])
+            photo = engine.inspect_photo(path)
+            self.assertEqual(photo['point'], [-85.671234567, 42.913456789])
+            self.assertEqual(photo['gpsSource'], 'DJI XMP')
+        engine.prepare(self.project, 'ortho', photos=[dict(photo, file=path.name)])
+        lines = (self.project / 'ortho/geo.txt').read_text().splitlines()
+        self.assertEqual(lines, ['EPSG:4326', path.name + ' -85.671234567 42.913456789'])
+
+    def test_unlocated_stitch_and_settings(self):
+        payload = b'{"name":"Garden","height":32,"fov":84,"resolution":"2","autoBoundary":true}'
+        status, state = self.request('/api', payload)
+        self.assertEqual(status, 201)
+        self.assertEqual((state['fov'], state['resolution'], state['autoBoundary']), (84, 2, True))
+        state['photos'] = [dict(file=str(i), size=[32, 24], point=None) for i in range(5)]
+        project = self.root / state['id']
+        server.write(project, state)
+        url = '/api/' + state['id']
+        self.assertEqual(self.request(url + '/start/full', b'{}')[0], 400)
+        self.assertEqual(self.request(url + '/start/ortho', b'{"resolution":-2}')[0], 400)
+        with patch.object(server, 'ACTIVE', {}), patch.object(server.threading, 'Thread') as thread:
+            status, result = self.request(url + '/start/ortho', b'{}')
+            self.assertEqual(status, 200)
+            self.assertFalse(result['positioned'])
+            thread.return_value.start.assert_called_once()
+        self.assertTrue(server.same_options({'options': {'resolution': '2'}},
+                                           {'resolution': 2.0, 'autoBoundary': False}))
+
+    def test_no_placeholder_coordinates(self):
+        folder = self.project / 'ortho'
+        path = folder / engine.PRODUCTS['ortho']
+        path.parent.mkdir(parents=True)
+        ds = gdal.GetDriverByName('GTiff').Create(str(path), 48, 32, 3, gdal.GDT_Byte)
+        ds.SetGeoTransform((0, 0.1, 0, 0, 0, -0.1))
+        sr = osr.SpatialReference()
+        sr.ImportFromEPSG(32630)
+        ds.SetProjection(sr.ExportToWkt())
+        ds.GetRasterBand(1).Fill(140)
+        ds = None
+        result = engine.collect(folder)
+        self.assertFalse(result['errors'])
+        self.assertEqual(set(result['files']), {'preview', 'mosaic'})
+        self.assertFalse(result['info']['georeferenced'])
+        output = gdal.Open(str(folder / engine.PRODUCTS['mosaic']))
+        self.assertIsNone(output.GetSpatialRef())
+        self.assertIsNone(output.GetGeoTransform(can_return_null=True))
+        self.assertEqual(output.GetRasterBand(1).ReadRaster(0, 0, 1, 1), bytes([140]))
 
     def test_worker_limit(self):
         with patch.dict('os.environ', {'ATLAS_WORKERS': '1'}):
@@ -108,6 +165,11 @@ class AtlasTests(unittest.TestCase):
         path = self.images / 'frame.jpg'
         path.write_bytes(b'example')
         quick = engine.prepare(self.project, 'quick')
+        ortho = engine.prepare(self.project, 'ortho')
+        self.assertEqual(ortho[ortho.index('--orthophoto-resolution') + 1], '1')
+        self.assertIn('--skip-3dmodel', ortho)
+        self.assertNotIn('--fast-orthophoto', ortho)
+        self.assertNotIn('--gltf', ortho)
         full = engine.prepare(self.project, 'full')
         self.assertIn('--fast-orthophoto', quick)
         self.assertNotIn('--fast-orthophoto', full)
@@ -142,6 +204,32 @@ class AtlasTests(unittest.TestCase):
         with zipfile.ZipFile(handler.wfile) as archive:
             self.assertEqual(archive.read(path.name), path.read_bytes())
             self.assertEqual(json.loads(archive.read('survey.json')), result)
+
+    def test_reclip_saved_map(self):
+        folder = self.project / 'ortho'
+        path = folder / engine.PRODUCTS['ortho']
+        path.parent.mkdir(parents=True)
+        ds = gdal.GetDriverByName('GTiff').Create(str(path), 100, 100, 3, gdal.GDT_Byte)
+        ds.SetGeoTransform((-86, 0.0001, 0, 43, 0, -0.0001))
+        crs = osr.SpatialReference()
+        crs.ImportFromEPSG(4326)
+        ds.SetProjection(crs.ExportToWkt())
+        ds = None
+        original = path.read_bytes()
+        ring = [[-85.998, 42.998], [-85.995, 42.998], [-85.995, 42.995], [-85.998, 42.998]]
+        polygon = dict(type='Polygon', coordinates=[ring])
+        run = dict(status='complete', started=7, files={'ortho': len(original)}, info={})
+        server.write(self.project, dict(photos=[], boundary=polygon, runs={'ortho': run}))
+        url = '/api/' + self.project.name + '/ortho/clip'
+        self.assertEqual(self.request(url, b'{"started":6}')[0], 400)
+        self.assertEqual(self.request(url, b'{"started":7}')[0], 200)
+        clipped = folder / 'ortho-clipped.tif'
+        self.assertLess(engine.raster_info(clipped)['width'], 100)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(server.read(self.project)['runs']['ortho']['boundary'], polygon)
+        polygon['coordinates'] = [[[0, 0], [1, 0], [1, 1], [0, 0]]]
+        with self.assertRaises(ValueError):
+            engine.clip_to_boundary(folder, polygon)
 
     def test_reject_incomplete_and_corrupt(self):
         folder = self.project / 'full'

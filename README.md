@@ -1,33 +1,17 @@
 # Field Atlas
 
-**[Open the interactive demo](https://aggredicus.github.io/deck.gl/)** · [Run locally](photogrammetry/README.md) · [GitHub Actions](https://github.com/Aggredicus/deck.gl/actions/workflows/field-atlas.yml)
+**[Try the sample map](https://aggredicus.github.io/deck.gl/)** · **[Download the local app](https://aggredicus.github.io/deck.gl/Field-Atlas.zip)** · [Setup and troubleshooting](photogrammetry/README.md)
 
-Turn overlapping drone photos or video frames into a georeferenced property map, a dense point cloud and a textured 3D model. Field Atlas runs OpenDroneMap on your computer and uses deck.gl to display the results.
+Stitch overlapping drone photos into an overhead image for garden and property design. The demo shows a finished survey. Process your own photos locally with OpenDroneMap.
 
-[![Deploy Field Atlas](https://github.com/Aggredicus/deck.gl/actions/workflows/field-atlas.yml/badge.svg?branch=master)](https://github.com/Aggredicus/deck.gl/actions/workflows/field-atlas.yml)
+1. **Start.** Extract the ZIP, start Docker Desktop and open `photogrammetry/Start-Field-Atlas.cmd` on Windows. Allow internet access for the first build. [Linux and macOS](photogrammetry/README.md#start-on-windows)
+2. **Import.** Drop a folder of overlapping JPEGs or videos into the local app. Include matching DJI SRT files if available. Keep at least five unique frames.
+3. **Stitch.** Choose **Orthophoto** for detailed mapping or **Quick preview** to check coverage. Review alignment, seams and holes before downloading.
 
-## Try a real flight
+**GPS is optional.** With usable positions, download a GeoTIFF for GIS. Without them, download a stitched TIFF or PNG with unknown scale and location. Check independent landmarks and distances before measuring.
 
-The [Brighton Beach demo](https://aggredicus.github.io/deck.gl/) lets you explore the orthophoto, show the 18 camera positions, click a 3D point to see its source photos, brush away noise, export a cleaned PLY sample and calculate grid spacing for a new flight. The public demo has no photo upload. Use the local app for your own property.
+## Future development
 
-[![Brighton Beach orthophoto from 18 drone photographs](photogrammetry/demo/brighton.webp)](https://aggredicus.github.io/deck.gl/)
+Prioritize reliable stitching, manual placement with control points, and gap detection. Keep the original images and earlier builds intact. Follow the [development guide](photogrammetry/PLAN.md) and [checkpoint process](photogrammetry/AGENTS.md). Test with the same flight both with and without GPS.
 
-## Map a property
-
-1. **Plan the grid.** At 32 m above level ground, the Mini 3 preset estimates 6.7 m between exposures and 11.1 m between passes. It assumes a straight-down, uncropped 4:3 frame and 80% front / 75% side overlap. Check clearance and adjust for terrain and canopy height.
-2. **Start the local app.** [Download Field Atlas](https://aggredicus.github.io/deck.gl/Field-Atlas.zip), extract the archive and start Docker Desktop. On Windows, open `photogrammetry` and double-click `Start-Field-Atlas.cmd`. The first build needs internet. [Linux, macOS and offline setup](photogrammetry/README.md#start-on-windows).
-3. **Import a folder or drop photos and videos.** Include matching DJI SRT files for video GPS. Choose Full survey to inspect points, exclude source frames, rebuild and export a cleaned LAZ. [Review and alignment guide](photogrammetry/README.md#review-and-alignment).
-
-| Mode | Best for | Products |
-| --- | --- | --- |
-| Quick orthophoto | Checking coverage before leaving the site | GeoTIFF targeting 4 cm/px and a PNG preview |
-| Full survey | Design and terrain analysis | GeoTIFF targeting 2 cm/px, dense LAZ, textured GLB, surface GeoTIFF and PNG preview |
-
-The local app also includes the quality report when available. In the example flight all 18 photographs aligned. The full reconstruction produced a 6,635 × 6,044 orthophoto and 1,451,760 points. Actual resolution and processing time depend on the flight and computer. Verify positional accuracy against independent checkpoints before using measurements.
-
-## Project notes
-
-- [Build plan and validation](photogrammetry/PLAN.md)
-- [Demo source and deployment](photogrammetry/demo/README.md)
-- [Original deck.gl README](DECK-GL.md) and [MIT license](LICENSE). This repository is a fork of [visgl/deck.gl](https://github.com/visgl/deck.gl).
-- [OpenDroneMap](https://github.com/OpenDroneMap/ODM) provides local reconstruction. [Brighton Beach photographs](https://github.com/pierotofy/drone_dataset_brighton_beach) © 2017 Piero Toffanin, [BSD 2-Clause](photogrammetry/demo/DATA-LICENSE.txt).
+[Original deck.gl project](DECK-GL.md) · [MIT license](LICENSE) · [OpenDroneMap](https://github.com/OpenDroneMap/ODM) · [Brighton Beach sample © Piero Toffanin](photogrammetry/demo/DATA-LICENSE.txt)

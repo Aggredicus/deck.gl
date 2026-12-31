@@ -21,3 +21,9 @@ Use this process for changes to this fork's standalone app. Follow the root chec
 
 Keep updates short. Report the change, evidence, remaining gap and next action.
 When usage runs low, save progress before expanding scope.
+
+## Keep verification proportional
+
+- Default to the native checks in PLAN.md. Keep containers off unless explicitly requested. Reuse verified outputs for UI work and check the diff before repeating a reconstruction.
+- Filter API responses before displaying them. Select commit IDs, filenames and test conclusions. Avoid printing complete commits, patches, logs or media.
+- Report a usage snapshot whenever checking remaining limits. If the API fails, report that once and avoid repeated requests. Track runner time separately from account usage.

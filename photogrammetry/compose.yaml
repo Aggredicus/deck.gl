@@ -1,6 +1,6 @@
 services:
   atlas:
-    image: field-atlas:2
+    image: field-atlas:3
     pull_policy: never
     build: .
     init: true
