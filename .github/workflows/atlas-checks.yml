@@ -1,0 +1,39 @@
+name: Field Atlas checks
+on:
+  pull_request:
+    paths:
+      - 'photogrammetry/**'
+      - '.github/workflows/atlas-checks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atlas-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check browser and launcher scripts
+        run: |
+          for file in photogrammetry/static/*.js photogrammetry/demo/*.js; do
+            node --input-type=module --check < "$file"
+          done
+          bash -n photogrammetry/Start-Field-Atlas.sh
+          bash -n photogrammetry/demo/build.sh
+      - name: Test media, reconstruction options and raster exports
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-gdal python3-pil python3-opencv python3-scipy python3-pip
+          /usr/bin/python3 -m pip install --no-deps --only-binary=:all: --target "$RUNNER_TEMP/atlas" laspy==2.7.0 lazrs==0.9.0
+          PYTHONPATH="$RUNNER_TEMP/atlas" /usr/bin/python3 photogrammetry/test_atlas.py

@@ -7,7 +7,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-docker image inspect field-atlas:2 >nul 2>&1
+docker image inspect field-atlas:3 >nul 2>&1
 if errorlevel 1 (
   echo Building Field Atlas for first use. Internet access is required.
   docker compose up --build -d --wait

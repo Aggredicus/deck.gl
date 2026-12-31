@@ -8,6 +8,7 @@ import re
 import shutil
 import statistics
 import struct
+import subprocess
 import sys
 import tempfile
 from datetime import datetime
@@ -25,6 +26,7 @@ except ImportError:
 
 PRODUCTS = {
     'ortho': 'odm_orthophoto/odm_orthophoto.tif',
+    'mosaic': 'unlocated-mosaic.tif',
     'cloud': 'odm_georeferencing/odm_georeferenced_model.laz',
     'model': 'odm_texturing/odm_textured_model_geo.glb',
     'surface': 'odm_dem/dsm.tif',
@@ -60,6 +62,8 @@ QUICK_STAGES = (
 )
 
 _XMP_FLOAT_TAGS = {
+    'latitude': r'drone-dji:GPSLatitude',
+    'longitude': r'drone-dji:GPSLongt?itude',
     'relAlt': r'drone-dji:RelativeAltitude',
     'absAlt': r'drone-dji:AbsoluteAltitude',
     'pitch': r'drone-dji:GimbalPitchDegree',
@@ -72,6 +76,7 @@ def coordinate(dms, ref, directions, limit):
     degrees, minutes, seconds = map(float, dms)
     if isinstance(ref, bytes):
         ref = ref.decode('ascii')
+    ref = str(ref).strip(' \x00').upper()
     value = degrees + minutes / 60 + seconds / 3600
     if (
         ref not in tuple(directions)
@@ -99,7 +104,7 @@ def parse_xmp(raw):
         if m:
             val = float(m.group(1))
             if math.isfinite(val):
-                parsed[key] = round(val, 2)
+                parsed[key] = val if key in ('longitude', 'latitude') else round(val, 2)
     return parsed
 
 
@@ -174,6 +179,11 @@ def inspect_photo(path):
                 point = None
         except (ValueError, KeyError, TypeError, ZeroDivisionError, OverflowError):
             point = None
+        source = 'EXIF' if point else None
+        if not point and 'latitude' in xmp and 'longitude' in xmp:
+            lon, lat = xmp['longitude'], xmp['latitude']
+            if -180 <= lon <= 180 and -85 <= lat <= 85 and (lon or lat):
+                point, source = [lon, lat], 'DJI XMP'
         alt = None
         try:
             if 6 in gps:
@@ -212,6 +222,7 @@ def inspect_photo(path):
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     result = {'digest': digest, 'point': point, 'size': [width, height]}
     for key, value in (
+        ('gpsSource', source),
         ('alt', alt),
         ('relAlt', rel_alt),
         ('pitch', pitch),
@@ -311,14 +322,18 @@ def flight_summary(photos, planned_height=None, fov_deg=82.1):
     return diag
 
 
-def check_flight(photos, planned_height=None):
+def has_control(photos):
+    return len({tuple(p['point']) for p in photos if p.get('point')}) >= 3
+
+
+def check_flight(photos, planned_height=None, diagnostics=None):
     points = [photo['point'] for photo in photos if photo['point']]
     errors, warnings = [], []
     if len(photos) < 5:
         errors.append('Add at least five overlapping photos or video frames for this workflow.')
-    if len(set(map(tuple, points))) < 3:
-        errors.append('Need three distinct GPS positions. Use originals from the SD card.')
-    if len(points) < len(photos):
+    if photos and not has_control(photos):
+        warnings.append('Stitching is available without GPS. Location and scale will be unknown.')
+    elif len(points) < len(photos):
         warnings.append(f'{len(photos) - len(points)} images have no usable GPS.')
     if len({tuple(p['size']) for p in photos}) > 1:
         warnings.append('Mixed image sizes. Check camera settings and crops.')
@@ -327,7 +342,7 @@ def check_flight(photos, planned_height=None):
         span = max((max(x) - min(x)) * math.cos(math.radians(sum(y) / len(y))), max(y) - min(y))
         if span > 0.02:
             warnings.append('Wide GPS spread. Check for images from another property.')
-    diag = flight_summary(photos, planned_height=planned_height)
+    diag = diagnostics or flight_summary(photos, planned_height=planned_height)
     if diag['altitudeOutlierFiles']:
         n = len(diag['altitudeOutlierFiles'])
         warnings.append(
@@ -367,9 +382,11 @@ def validate_boundary(data):
         if len(features) != 1:
             raise ValueError('Use a GeoJSON file with exactly one polygon feature.')
         geom = features[0]
+        if not isinstance(geom, dict):
+            raise ValueError('Invalid GeoJSON feature.')
     if geom.get('type') == 'Feature':
         geom = geom.get('geometry') or {}
-    if geom.get('crs'):
+    if not isinstance(geom, dict) or data.get('crs') or geom.get('crs'):
         raise ValueError('Export plain WGS84 GeoJSON without a CRS override.')
     coords = geom.get('coordinates')
     if geom.get('type') != 'Polygon' or not isinstance(coords, list) or len(coords) != 1:
@@ -396,7 +413,7 @@ def validate_boundary(data):
     return {'type': 'Polygon', 'coordinates': [cleaned]}
 
 
-def prepare(project, mode, selected=None, workspace=None, options=None):
+def prepare(project, mode, selected=None, workspace=None, options=None, photos=()):
     """Keep separate ODM workspaces so upgrading a quick map preserves the original."""
     options = options or {}
     workspace = workspace or project
@@ -414,6 +431,15 @@ def prepare(project, mode, selected=None, workspace=None, options=None):
                 temp = target.with_suffix('.part')
                 shutil.copyfile(source, temp)
                 temp.replace(target)
+    # ODM reads GPS EXIF directly. Pass only recovered positions via its geo file.
+    locations = []
+    for photo in photos:
+        if photo.get('gpsSource') == 'DJI XMP' and (images / photo['file']).is_file():
+            lon, lat = photo['point']
+            z = '' if photo.get('alt') is None else ' ' + str(photo['alt'])
+            locations.append(f"{photo['file']} {lon} {lat}{z}")
+    if locations:
+        (folder / 'geo.txt').write_text('EPSG:4326\n' + '\n'.join(locations) + '\n', encoding='ascii')
     cmd = [
         sys.executable,
         os.environ.get('ATLAS_ODM', '/code/run.py'),
@@ -428,9 +454,11 @@ def prepare(project, mode, selected=None, workspace=None, options=None):
         res_val = max(0.5, min(50.0, float(res)))
         res_arg = str(int(res_val) if res_val.is_integer() else round(res_val, 2))
     else:
-        res_arg = '4' if mode == 'quick' else '2'
+        res_arg = {'quick': '4', 'ortho': '1'}.get(mode, '2')
     if mode == 'quick':
         cmd += ['--fast-orthophoto', '--orthophoto-resolution', res_arg, '--feature-quality', 'medium']
+    elif mode == 'ortho':
+        cmd += ['--skip-3dmodel', '--pc-quality', 'medium', '--orthophoto-resolution', res_arg]
     elif mode == 'full':
         cmd += ['--gltf', '--dsm', '--pc-quality', 'medium', '--orthophoto-resolution', res_arg]
     else:
@@ -496,7 +524,8 @@ def make_preview(folder):
         resampleAlg='bilinear',
     )
     png.FlushCache()
-    write_pgw(folder / PRODUCTS['pgw'], transform, scale=scale)
+    # Rounding the two image dimensions can yield different X and Y scales.
+    write_pgw(folder / PRODUCTS['pgw'], (x, dx * width / out_w, 0, y, 0, dy * height / out_h))
     return bounds
 
 
@@ -564,6 +593,23 @@ def clip_to_boundary(folder, boundary):
     """Clip ortho and DSM rasters to a validated WGS84 GeoJSON polygon, keeping originals untouched."""
     if not boundary or gdal is None:
         return {}
+    source = gdal.Open(str(folder / PRODUCTS['ortho']))
+    projected = source.GetSpatialRef()
+    projected.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    wgs = osr.SpatialReference()
+    wgs.ImportFromEPSG(4326)
+    wgs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    convert = osr.CoordinateTransformation(wgs, projected)
+    inverse = gdal.InvGeoTransform(source.GetGeoTransform())
+    coords = [gdal.ApplyGeoTransform(inverse, *convert.TransformPoint(x, y)[:2])
+              for x, y in boundary['coordinates'][0]]
+    xs, ys = zip(*coords)
+    if (not all(math.isfinite(v) for pair in coords for v in pair)
+            or min(xs) >= source.RasterXSize or min(ys) >= source.RasterYSize
+            or max(xs) <= 0 or max(ys) <= 0
+            or max(xs) - min(xs) > 2 * source.RasterXSize
+            or max(ys) - min(ys) > 2 * source.RasterYSize):
+        raise ValueError('Choose a boundary that fits the mapped property.')
     clipped = {}
     with tempfile.TemporaryDirectory(dir=folder) as work:
         cutline = Path(work) / 'boundary.geojson'
@@ -575,7 +621,7 @@ def clip_to_boundary(folder, boundary):
             src = folder / PRODUCTS[key]
             if not src.exists():
                 continue
-            dst = folder / out_name
+            dst = Path(work) / out_name
             res = gdal.Warp(
                 str(dst),
                 str(src),
@@ -583,20 +629,85 @@ def clip_to_boundary(folder, boundary):
                 cropToCutline=True,
                 dstAlpha=True if key == 'ortho' else False,
             )
-            if res is not None:
-                res.FlushCache()
-                clipped[key] = dst.stat().st_size
+            if res is None:
+                raise ValueError('Could not clip this raster.')
+            res.FlushCache()
+            res = None
+            raster_info(dst)
+            clipped[key] = dst.stat().st_size
+        for key in clipped:
+            output = f'{key}-clipped.tif'
+            (Path(work) / output).replace(folder / output)
     return clipped
 
 
-def collect(folder, boundary=None):
+def render_unscaled(folder, source, info):
+    """Render the textured surface in pixels when ODM used arbitrary scene units."""
+    target = 2048 if folder.name == 'quick' else 4096
+    obj = folder / 'odm_texturing_25d/odm_textured_model_geo.obj'
+    if max(source.RasterXSize, source.RasterYSize) >= target or not obj.is_file():
+        return source
+    binary = Path(os.environ.get('ATLAS_ODM', '/code/run.py')).parent / 'SuperBuild/install/bin/odm_orthophoto'
+    try:
+        corners = folder / 'odm_orthophoto/odm_orthophoto_corners.txt'
+        x0, y0, x1, y1 = map(float, corners.read_text().split())
+        span = max(x1 - x0, y1 - y0)
+        if not math.isfinite(span) or span <= 0:
+            raise ValueError('Invalid surface extent')
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            dst = Path(tmp) / 'render.tif'
+            cmd = [str(binary), '-inputFiles', str(obj), '-outputFile', str(dst),
+                   '-resolution', str(target / span), '-logFile', str(Path(tmp) / 'render.log'),
+                   '-outputCornerFile', str(Path(tmp) / 'corners.txt'), '--config', 'GDAL_CACHEMAX', '256']
+            with (folder / 'process.log').open('ab') as log:
+                subprocess.run(cmd, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=180)
+            result = gdal.Open(str(dst))
+            if max(result.RasterXSize, result.RasterYSize) > max(source.RasterXSize, source.RasterYSize):
+                return result
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        info['renderWarning'] = 'Detailed render unavailable. Check the stitched image dimensions.'
+    return source
+
+
+def unlocated_mosaic(folder, source):
+    # Copy pixels only. ODM assigns a fictitious UTM origin to unlocated images.
+    width, height = source.RasterXSize, source.RasterYSize
+    path = folder / PRODUCTS['mosaic']
+    ds = gdal.GetDriverByName('GTiff').Create(
+        str(path), width, height, source.RasterCount, source.GetRasterBand(1).DataType,
+        options=['TILED=YES', 'COMPRESS=DEFLATE', 'BIGTIFF=IF_SAFER'],
+    )
+    for i in range(1, source.RasterCount + 1):
+        src, dst = source.GetRasterBand(i), ds.GetRasterBand(i)
+        dst.SetColorInterpretation(src.GetColorInterpretation())
+        for y in range(0, height, 256):
+            h = min(256, height - y)
+            dst.WriteRaster(0, y, width, h, src.ReadRaster(0, y, width, h))
+    ds.FlushCache()
+    dst = ds = None
+    return {'width': width, 'height': height}
+
+
+def collect(folder, boundary=None, positioned=True):
     """Fail closed on a missing deliverable even if ODM exited successfully."""
     files, errors, info = {}, [], {}
-    required = ['ortho'] if folder.name == 'quick' else ['ortho', 'cloud', 'model', 'surface']
+    required = ['ortho'] if folder.name in ('quick', 'ortho') else ['ortho', 'cloud', 'model', 'surface']
     for key in required + ['report']:
         path = folder / PRODUCTS[key]
         try:
             length = path.stat().st_size
+            if key == 'ortho':
+                source = gdal.Open(str(path))
+                transform = source.GetGeoTransform(can_return_null=True)
+                pseudo = transform == (0, 0.1, 0, 0, 0, -0.1)
+                if not positioned or pseudo or not transform or not source.GetSpatialRef():
+                    info['georeferenced'] = False
+                    info['mosaic'] = unlocated_mosaic(folder, render_unscaled(folder, source, info))
+                    files['mosaic'] = (folder / PRODUCTS['mosaic']).stat().st_size
+                    if folder.name == 'full':
+                        errors.append('No map reference. Only the stitched image is available.')
+                    break
+                info['georeferenced'] = True
             if key in ('ortho', 'surface'):
                 info[key] = raster_info(path)
             else:
@@ -645,6 +756,21 @@ def collect(folder, boundary=None):
             info['stats'] = extra_stats
     except (KeyError, OSError, TypeError, ValueError, OverflowError):
         pass
+    if 'mosaic' in files:
+        try:
+            dims = info['mosaic']
+            ratio = min(1, 2048 / max(dims.values()))
+            png = folder / PRODUCTS['preview']
+            preview = gdal.Translate(
+                str(png), str(folder / PRODUCTS['mosaic']), format='PNG',
+                width=max(1, round(dims['width'] * ratio)), height=max(1, round(dims['height'] * ratio)),
+                outputType=gdal.GDT_Byte, resampleAlg='bilinear',
+            )
+            preview.FlushCache()
+            preview = None
+            files['preview'] = png.stat().st_size
+        except (RuntimeError, OSError, ValueError) as exc:
+            info['previewError'] = str(exc)
     if 'ortho' in files:
         try:
             info['bounds'] = make_preview(folder)
@@ -669,6 +795,6 @@ def collect(folder, boundary=None):
             clipped = clip_to_boundary(folder, boundary)
             if clipped:
                 info['clipped'] = clipped
-        except (RuntimeError, OSError, ValueError):
-            pass
+        except (RuntimeError, OSError, ValueError) as exc:
+            info['clipError'] = f'Clip failed. Original raster preserved. {exc}'
     return {'files': files, 'info': info, 'errors': errors}

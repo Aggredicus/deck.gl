@@ -1,6 +1,6 @@
 # Field Atlas
 
-Make a georeferenced orthophoto from overlapping photos or video frames at a property. Use **Quick orthophoto** to inspect coverage first, or **Full survey** to produce the map, point cloud, surface and textured model in one run.
+Stitch overlapping JPEGs or video frames locally. Choose **Orthophoto** for a detailed map, **Quick preview** for a fast coverage check, or **Full survey** for additional 3D products.
 
 ## Start on Windows
 
@@ -15,17 +15,21 @@ On Linux or macOS, run `./Start-Field-Atlas.sh` or use Docker Compose v2 directl
 docker compose up --build -d --wait
 ```
 
-After setup, use `docker compose up -d --no-build --wait` offline. Use `docker compose down` to stop after processing. Rebuild with the first command after changing the application. The CPU preset caps concurrent ODM workers at six. For larger jobs, check the Docker VM's memory and disk allocation, keep the computer awake and connect power.
+For an upgrade, stop the old app and keep a backup of `projects/`. Install the new release in the same folder, keeping `projects/` intact. The launcher builds the new image on first start. After setup, use `docker compose up -d --no-build --wait` offline. Use `docker compose down` to stop after processing. Rebuild with the first command after changing the application. The CPU preset caps concurrent ODM workers at six. For larger jobs, check the Docker VM's memory and disk allocation, keep the computer awake and connect power.
 
-## At the property
+## From photos to an orthophoto
 
-- Enter a site nickname and flight height AGL **before or after** importing photos. The calculator defaults to 32 m above ground, a [DJI Mini 3](https://www.dji.com/mini-3/specs) in uncropped 4:3 landscape orientation, 82.1° diagonal field of view, 80% front overlap and 75% side overlap. Presets cover Mini 3/3 Pro/4 Pro, Air 3 Wide and Mavic 3 Wide.
-- Over level ground with the lens straight down, that gives roughly 6.7 m between exposures and 11.1 m between flight lines. At a 2-second interval, keep ground speed around 3.3 m/s or slower for that spacing. Verify your actual image interval and allow margin for turns and missed shots.
-- Adjust for rising ground, canopy height and obstacles. Height above takeoff can differ from height above the surface. These are spacing estimates. Independently check safe clearance, site permission and flight authorization. The app never commands the aircraft.
-- Include a buffer around the area of interest where permitted. Keep focus and exposure consistent and avoid blurred images. For building sides, add an overlapping oblique pass where safe. A top-down grid alone can leave walls and under-canopy areas incomplete.
-- Use **Choose photos or videos**, **Add folder**, or drop files anywhere on the window. Optionally attach a single WGS84 GeoJSON polygon boundary to clip output rasters cleanly. Field Atlas pre-scans JPEG headers locally, then reports altitude consistency, gimbal pitch, soft/blurry frames, estimated GSD and GPS gaps with one-click exclusion. At least five unique images and three distinct GPS locations are required by this app.
-- Start processing (**Quick orthophoto** is the default for fast coverage checks; switch to **Full survey** for dense point clouds, DSM and 3D mesh). Pick target resolution (`Auto`, `1`, `2`, `4` or `8 cm/px`) and optional edge trimming. Closing the tab leaves the local worker running; the progress bar and tab title track stages and optional browser notifications alert on completion.
-- Review the aligned count, quality strip (GSD, area, reprojection error), report and preview. Use the map's flight path, footprint overlay, optional OSM basemap, scale bar, **Measure** tool (distance and area) and **Surface (DSM)** tab to inspect results. Check known distances and independent control points before using results for measurements. Consumer GPS, wind and vegetation can shift or distort the map.
+1. Choose photos, add a folder or drop files on the window. Keep at least five unique frames with visible overlap. Start with a continuous pass in good light. Add frames across gaps or turns. Name and height are optional planning aids.
+2. Check the selected count and thumbnails. Open a photo to inspect focus and use the arrow keys to compare neighbors. Keep enough detail in common when excluding blurry frames.
+3. Choose **Orthophoto** for dense reconstruction without a 3D model. Use **Quick preview** for sparse coverage checks or **Full survey** for the mapped cloud, model and surface. Leave resolution on Auto unless you have a specific target. Smaller pixels can cost more time without adding detail.
+4. Review the aligned count, roof edges, paths, seams, trees and gaps. Download the full-resolution TIFF or the ZIP. The PNG preview is limited to 2,048 pixels on the longest side. A mapped preview uses Web Mercator with a matching PGW. The original GeoTIFF retains the projected coordinates.
+5. For a mapped run, add a WGS84 GeoJSON polygon without holes. Use **Apply boundary to existing map** to clip a copy without reconstructing again. Verify the clipped extent before sharing. Enabling the online basemap sends tile requests to OpenStreetMap.
+
+### If GPS is missing
+
+Start the stitch anyway. The app reads standard EXIF and falls back to DJI XMP coordinates. For a positioned result, use original camera JPEGs with at least three distinct positions, or add the corresponding DJI SRT sidecar with the video. Sharing apps can remove metadata. A height estimate alone cannot establish position or scale.
+
+With insufficient positions, **Orthophoto** and **Quick preview** produce a local TIFF and PNG. Treat these as visual references only. GIS alignment, boundary clipping, metric measurements and full 3D export need a mapped result. Check against independent control points before using mapped results for design.
 
 ## Review and alignment
 
@@ -37,9 +41,9 @@ After setup, use `docker compose up -d --no-build --wait` offline. Use `docker c
 
 ## Files
 
-| Product | Quick | Full | Use |
+| Product with GPS | Quick preview / Orthophoto | Full survey | Use |
 | --- | --- | --- | --- |
-| GeoTIFF orthophoto | 4 cm/px default | 2 cm/px default | Open the original projected raster in QGIS |
+| GeoTIFF orthophoto | 4 / 1 cm per pixel targets | 2 cm/px default | Open the original projected raster in QGIS |
 | PNG preview + `.pgw` world file | Yes | Yes | Drop directly into Sacred Geometry Garden Templates or QGIS |
 | `registration.json` | Yes | Yes | East-up-south metadata for Permaculture Terrain Explorer |
 | Dense LAZ | — | Yes | Inspect georeferenced points in CloudCompare |
@@ -47,7 +51,7 @@ After setup, use `docker compose up -d --no-build --wait` offline. Use `docker c
 | DSM GeoTIFF + preview PNG | — | Yes | Map and inspect surface heights |
 | Quality report | When available | When available | Inspect reconstruction and camera alignment |
 
-The engine can limit raster resolution based on source imagery. The map uses a reprojected preview. Use the GeoTIFF for GIS analysis. A digital surface model includes visible surfaces and cannot reliably show ground hidden by vegetation. A GLB viewer may ignore the model's coordinate offset. Use the LAZ and GeoTIFF as spatial references.
+For a detailed Orthophoto, Auto requests 1 cm per pixel subject to source detail. Select 0.5 cm only when supported by the imagery and available memory. Unlocated images use a pixel target of 4,096 along the long edge (2,048 in Quick preview) when the textured surface is available. Larger source renders are kept. The map uses a reprojected preview. Use the GeoTIFF for GIS analysis. A digital surface model includes visible surfaces and cannot reliably show ground hidden by vegetation. A GLB viewer may ignore the model's coordinate offset. Use the LAZ and GeoTIFF as spatial references.
 
 Download files individually or choose **Download all files** for a ZIP with the validated products, `survey.json` and `evidence.json`. The archive excludes original photos and processing logs. Review location data before sharing. Each local `projects/<id>/` folder contains originals, metadata, logs and separate workspaces under `versions/` for new builds. Use **Clean up old builds** to remove archived versions or **Delete survey** in the header to remove a project safely from the UI.
 
@@ -59,7 +63,7 @@ Try the [18-photo Brighton Beach dataset](https://github.com/pierotofy/drone_dat
 
 On a memory-constrained computer, put `ATLAS_WORKERS=2` in a file called `.env` alongside `compose.yaml` before starting. Rerun the launcher to apply a change when idle. The app accepts one to six workers, capped by CPU count. Fewer workers can reduce peak memory at a cost in runtime.
 
-If processing stops, expand **Processing log** and check free space and RAM. A stopped or interrupted run can be retried. Retries use fresh workspaces. If the same failure repeats, use a fresh survey after fixing the cause. Download any surviving products from a partial run before retrying. For startup problems use `docker compose logs --tail 100 atlas`. To run the bundled tests after building, use `docker compose run --rm --no-deps --entrypoint python3 atlas /atlas/test_atlas.py`.
+If processing stops, expand **Processing log** and check free space and RAM. A stopped or interrupted run can be retried. Retries use fresh workspaces. If the same failure repeats, use a fresh survey after fixing the cause. Download any surviving products from a partial run before retrying. For startup problems use `docker compose logs --tail 100 atlas`. For lightweight checks, see [native testing](PLAN.md#native-testing).
 
 ## Implementation
 

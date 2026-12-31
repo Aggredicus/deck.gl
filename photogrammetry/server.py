@@ -23,7 +23,9 @@ from engine import (
     PRODUCTS,
     check_flight,
     collect,
+    clip_to_boundary,
     flight_summary,
+    has_control,
     parse_progress,
     prepare,
     validate_boundary,
@@ -109,7 +111,7 @@ def scan_extras(folder):
 
 
 LIMIT = 80 * 1024 * 1024
-MODES = ('quick', 'full')
+MODES = ('quick', 'ortho', 'full')
 
 
 def write(project, state):
@@ -145,10 +147,11 @@ def log_tail(folder):
 def view(project):
     state = read(project)
     sel = included(state)
-    state['errors'], state['warnings'] = check_flight(sel, planned_height=state.get('height'))
     state['diagnostics'] = flight_summary(
         sel, planned_height=state.get('height'), fov_deg=state.get('fov', 82.1)
     )
+    state['errors'], state['warnings'] = check_flight(sel, diagnostics=state['diagnostics'])
+    state['positioned'] = has_control(sel)
     active_dirs = set()
     for run_id, run in state['runs'].items():
         folder = directory(project, run_id, run)
@@ -163,7 +166,7 @@ def view(project):
                 pass
     versions_dir = project / 'versions'
     archive_bytes = 0
-    if versions_dir.exists():
+    if ACTIVE.get('project') != project and versions_dir.exists():
         for child in versions_dir.iterdir():
             if child.is_dir() and child.resolve() not in active_dirs:
                 archive_bytes += folder_bytes(child)
@@ -178,7 +181,8 @@ def process(project, mode, folder, inputs, options=None):
     options = options or {}
     result = {'status': 'failed', 'mode': mode}
     try:
-        command = prepare(project, mode, set(inputs), folder.parent, options=options)
+        photos = included(read(project))
+        command = prepare(project, mode, set(inputs), folder.parent, options=options, photos=photos)
         with (folder / 'process.log').open('ab') as log:
             with LOCK:
                 if ACTIVE['cancel']:
@@ -193,10 +197,17 @@ def process(project, mode, folder, inputs, options=None):
                 ACTIVE['proc'] = proc
             code = proc.wait()
         if code:
-            result['errors'] = [f'OpenDroneMap exited with code {code}. Check the processing log.']
+            tail = log_tail(folder).lower()
+            if 'no space left' in tail:
+                hint = 'Free disk space before retrying.'
+            elif 'reconstruct' in tail or 'matches' in tail:
+                hint = 'Check overlap. Remove blurry frames and add photos bridging gaps.'
+            else:
+                hint = 'Expand the processing log for details.'
+            result['errors'] = [f'Processing stopped (code {code}). {hint}']
         else:
             state_snap = read(project)
-            result.update(collect(folder, boundary=state_snap.get('boundary')))
+            result.update(collect(folder, boundary=state_snap.get('boundary'), positioned=has_control(photos)))
             result['status'] = 'partial' if result['errors'] else 'complete'
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         result['errors'] = [str(exc)]
@@ -217,6 +228,31 @@ def process(project, mode, folder, inputs, options=None):
                 ACTIVE.clear()
 
 
+def apply_options(state, data):
+    if 'fov' in data:
+        fov = float(data['fov'])
+        if not 15 <= fov <= 150:
+            raise ValueError('Diagonal FOV must be between 15° and 150°.')
+        state['fov'] = fov
+    if 'resolution' in data:
+        res = data['resolution']
+        if res != 'auto':
+            res = float(res)
+            if not 0.5 <= res <= 50:
+                raise ValueError('Resolution must be between 0.5 and 50 cm/px.')
+        state['resolution'] = res
+    if 'autoBoundary' in data:
+        state['autoBoundary'] = bool(data['autoBoundary'])
+
+
+def same_options(run, opts):
+    saved = run.get('options') or {}
+    old, new = saved.get('resolution', 'auto'), opts['resolution']
+    if old != 'auto' and new != 'auto':
+        old, new = float(old), float(new)
+    return old == new and bool(saved.get('autoBoundary')) == opts['autoBoundary']
+
+
 def start(project, mode, options=None):
     options = options or {}
     state = read(project)
@@ -224,18 +260,22 @@ def start(project, mode, options=None):
     errors, _ = check_flight(included(state), planned_height=state.get('height'))
     if errors:
         raise ValueError(' '.join(errors))
+    if mode == 'full' and not has_control(included(state)):
+        raise ValueError('Choose Orthophoto or Quick preview to stitch without GPS.')
     if ACTIVE:
         raise ValueError('Another reconstruction is running.')
+    apply_options(state, options)
+    located = has_control(included(state))
     run_opts = {
-        'resolution': options.get('resolution', state.get('resolution', 'auto')),
-        'autoBoundary': bool(options.get('autoBoundary', state.get('autoBoundary', False))),
+        'resolution': state.get('resolution', 'auto') if located else 'auto',
+        'autoBoundary': bool(state.get('autoBoundary')) if located else False,
     }
     previous = state['runs'].get(mode)
     if (
         previous
         and previous['status'] == 'complete'
         and not previous.get('stale')
-        and previous.get('options') == run_opts
+        and same_options(previous, run_opts)
     ):
         raise ValueError('This output is already available.')
     if previous:
@@ -247,6 +287,7 @@ def start(project, mode, options=None):
         'started': time.time(),
         'dir': str(folder.relative_to(project)),
         'inputs': inputs,
+        'boundary': state.get('boundary') if located else None,
         'options': run_opts,
     }
     write(project, state)
@@ -285,8 +326,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
         self.send_header(
             'Content-Security-Policy',
-            "default-src 'self'; script-src 'self'; img-src 'self' blob: data:; "
-            "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'",
+            "default-src 'self'; script-src 'self'; img-src 'self' blob: data: https://tile.openstreetmap.org; "
+            "connect-src 'self' https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'",
         )
         if download:
             self.send_header('Content-Disposition', f'attachment; filename="{path.name}"')
@@ -357,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
             if key == 'recipe':
                 return review.save_recipe(folder, data.get('recipe') or {})
             return review.clean(folder, data)
-        if 'preview' in files:
+        if 'preview' in files and 'ortho' in files:
             if key == 'compare':
                 return alignment.compare(folder, run['info'])
             if key == 'align':
@@ -380,17 +421,20 @@ class Handler(BaseHTTPRequestHandler):
                 path = folder / PRODUCTS[key]
                 if path.exists():
                     archive.write(path, path.name)
-            for key in ('pgw', 'registration', 'dsmpreview'):
-                path = folder / PRODUCTS[key]
-                if key not in run['files'] and path.exists():
+            for key in run.get('info', {}).get('clipped', {}):
+                path = folder / EXTRA_FILES[key + 'clipped']
+                if path.is_file():
                     archive.write(path, path.name)
             archive.writestr('survey.json', json.dumps(run, indent=2))
             if state is not None:
+                members = set(run.get('inputs', []))
                 evidence = {
                     'schema': 'field-atlas.evidence/1',
                     'project': state.get('name'),
-                    'plannedHeightMetres': state.get('height'),
-                    'boundary': state.get('boundary'),
+                    'plannedHeightMetres': run.get('plannedHeightMetres', state.get('height')),
+                    'boundary': run.get('boundary') if run.get('info', {}).get('clipped') else None,
+                    'georeferenced': run.get('info', {}).get('georeferenced'),
+                    'inputs': run.get('inputs', []),
                     'photos': [
                         {
                             k: p[k]
@@ -406,12 +450,13 @@ class Handler(BaseHTTPRequestHandler):
                                 'captured',
                                 'size',
                                 'sharpness',
-                                'excluded',
+                                'gpsSource',
                                 'seconds',
                             )
                             if k in p
                         }
                         for p in state.get('photos', [])
+                        if 'inputs' not in run or p['file'] in members
                     ],
                 }
                 archive.writestr('evidence.json', json.dumps(evidence, indent=2))
@@ -486,7 +531,6 @@ class Handler(BaseHTTPRequestHandler):
             if not name or len(name) > 80 or not 1 <= height <= 500:
                 raise ValueError('Check survey name and height.')
             project = ROOT / uuid.uuid4().hex
-            (project / 'images').mkdir(parents=True)
             state = {
                 'id': project.name,
                 'name': name,
@@ -495,6 +539,8 @@ class Handler(BaseHTTPRequestHandler):
                 'photos': [],
                 'runs': {},
             }
+            apply_options(state, options)
+            (project / 'images').mkdir(parents=True)
             write(project, state)
             return self.reply(201, state)
         image = re.fullmatch(r'/api/([a-f0-9]{32})/(thumb|original)/(frame-\d+\.jpg)', path)
@@ -528,20 +574,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not 1 <= h <= 500:
                         raise ValueError('Height must be between 1 and 500 metres.')
                     state['height'] = h
-                if 'fov' in data:
-                    fov = float(data['fov'])
-                    if not 15 <= fov <= 150:
-                        raise ValueError('Diagonal FOV must be between 15° and 150°.')
-                    state['fov'] = fov
-                if 'resolution' in data:
-                    res = data['resolution']
-                    if res != 'auto':
-                        res = float(res)
-                        if not 0.5 <= res <= 50:
-                            raise ValueError('Resolution must be between 0.5 and 50 cm/px.')
-                    state['resolution'] = res
-                if 'autoBoundary' in data:
-                    state['autoBoundary'] = bool(data['autoBoundary'])
+                apply_options(state, data)
                 if 'boundary' in data:
                     state['boundary'] = (
                         None if data['boundary'] is None else validate_boundary(data['boundary'])
@@ -578,6 +611,29 @@ class Handler(BaseHTTPRequestHandler):
                 resp = view(project)
                 resp['pruned'] = {'runs': removed, 'bytes': freed}
                 return self.reply(200, resp)
+        if post and action in MODES and key == 'clip':
+            data = self.options()
+            with LOCK:
+                editable(project)
+                state = read(project)
+                run = state['runs'][action]
+                if (data.get('started') != run.get('started') or run.get('stale')
+                        or not state.get('boundary') or 'ortho' not in run.get('files', {})):
+                    raise ValueError('Select a mapped survey and a polygon first.')
+                folder = directory(project, action, run)
+                IMPORTING.add(project)
+            try:
+                with run_lock(folder):
+                    sizes = clip_to_boundary(folder, state['boundary'])
+                with LOCK:
+                    run['info']['clipped'] = sizes
+                    run['info'].pop('clipError', None)
+                    run['boundary'] = state['boundary']
+                    write(project, state)
+                return self.reply(200, {'clipped': sizes})
+            finally:
+                with LOCK:
+                    IMPORTING.discard(project)
         if post and action in MODES:
             data = self.options()
             with LOCK:
@@ -607,12 +663,7 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             if post and action in ('start', 'stop') and key in MODES:
                 if action == 'start':
-                    opts = {}
-                    raw_len = int(self.headers.get('Content-Length', 0))
-                    if raw_len > 0:
-                        parsed = json.loads(self.rfile.read(raw_len))
-                        if isinstance(parsed, dict):
-                            opts = parsed
+                    opts = self.options() if int(self.headers.get('Content-Length', 0)) else {}
                     start(project, key, opts)
                 else:
                     stop(project, key)
@@ -627,6 +678,8 @@ class Handler(BaseHTTPRequestHandler):
                     recipe = review.load_recipe(folder) if run else None
                     return self.reply(200, {'recipe': recipe})
                 if key in EXTRA_FILES and run.get('files'):
+                    if 'mosaic' in run['files']:
+                        raise FileNotFoundError
                     output = folder / EXTRA_FILES[key]
                     if not output.exists():
                         raise FileNotFoundError

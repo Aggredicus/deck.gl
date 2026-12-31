@@ -1,10 +1,22 @@
 # From a property flight to deliverables
 
+## Development priorities
+
+1. Preserve the shortest path from an original folder to a downloadable orthophoto. Keep flight planning optional. Test first import, partial GPS, stripped metadata, duplicate files, low overlap and recovery after interruption.
+2. Add manual ground control for unlocated images. Require independent checkpoints and report residuals before enabling measurements. Never infer scale from the planned flight height.
+3. Highlight gaps, misaligned components and weak seams. Link each warning to the source photos and keep exports reproducible from the saved selection.
+
+## Native testing
+
+Run `python3 photogrammetry/test_atlas.py` with GDAL, NumPy, SciPy, Pillow, OpenCV, laspy and lazrs installed. Check changed scripts with `node --input-type=module --check < photogrammetry/static/app.js`. See the [native check workflow](../.github/workflows/atlas-checks.yml) for exact dependencies.
+
+Use the browser to import a batch, toggle a photo, reopen the project and download the TIFF and ZIP. Reuse an existing reconstruction for interface-only edits. For changes to reconstruction or georeferencing, test the Brighton Beach flight with original metadata and a separate copy stripped of location data. Inspect both rasters with `gdalinfo`. Only the positioned result should have a CRS, transform, world file and GIS registration. Verify ZIP contents and preserve originals. Use native tools by default and keep deployment checks separate.
+
 ## Build plan
 
 1. **Plan spacing.** Use a pinhole model for a level 4:3 camera looking down. At height H and diagonal field of view D, the ground diagonal is 2 × H × tan(D/2). Multiply by 4/5 and 3/5 for width and length. Apply the unshared fraction to each dimension for line and trigger spacing. Keep the planning height separate from camera geotags.
 2. **Check the flight.** Stream JPEGs to one local project. Preserve EXIF, assign safe filenames, reject unreadable input and deduplicate by content. Use deck.gl ScatterplotLayer to display GPS positions. Ask the operator to inspect gaps.
-3. **Reconstruct.** Run one OpenDroneMap job at a time. Use sparse geometry for [fast orthophotos](https://docs.opendronemap.org/arguments/fast-orthophoto/). For a full survey, reconstruct dense geometry and request a surface raster and [binary glTF](https://docs.opendronemap.org/arguments/gltf/). Keep workspaces separate so the quick result remains available.
+3. **Reconstruct.** Run one OpenDroneMap job at a time. Use sparse geometry for [fast orthophotos](https://docs.opendronemap.org/arguments/fast-orthophoto/). For Orthophoto, reconstruct the dense surface with `--skip-3dmodel`. For a full survey, reconstruct dense geometry and request a surface raster and [binary glTF](https://docs.opendronemap.org/arguments/gltf/). Keep workspaces separate so the quick result remains available.
 4. **Inspect.** Check the native raster CRS and transform, read the point count and GLB header, and summarize camera alignment from ODM statistics. Render a bounded Web Mercator preview through deck.gl BitmapLayer. Keep the original raster unchanged.
 5. **Deliver.** Stream individual products or an uncompressed ZIP64 with metadata. Keep the survey directory across restarts. Mark interrupted work for explicit retry. Only complete runs offer an all-files ZIP.
 6. **Field acceptance.** Fly a representative property with measured checkpoints. Check all photos align, look for gaps and double edges, compare independent distances and horizontal offsets, inspect the LAZ and GLB from multiple angles and record runtime and peak storage. Determine acceptable error for the actual design work before relying on the map.

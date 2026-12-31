@@ -49,7 +49,7 @@
       <div id="banner" class="info-banner" role="status" hidden></div>
       <div class="workspace">
         <section class="card controls">
-          <h2>1 · Add media</h2>
+          <h2>1 · Add overlapping photos</h2>
           <div id="setup">
             <div class="meta-pair">
               <label
@@ -83,7 +83,7 @@
               >
                 <path d="M4 15v5h16v-5M12 16V3m-6 6 6-6 6 6" /></svg
               ><strong>Choose photos or videos</strong
-              ><small>or drop JPEG, MP4, MOV, DJI SRT or GeoJSON anywhere</small>
+              ><small>Drop a batch here · GPS optional</small>
             </button>
             <input type="file" id="directory" webkitdirectory multiple hidden />
             <div class="inline">
@@ -106,8 +106,7 @@
               <button id="clearBoundary" type="button">Clear</button>
             </div>
             <small
-              >Include matching DJI SRT files for video GPS. RAW (.DNG) and .HEIC files are
-              skipped.</small
+              >Use 5 or more overlapping JPEGs or frames. For video GPS, add matching DJI SRT files. Export RAW or HEIC as JPEG first.</small
             >
             <progress id="progress" hidden></progress>
             <button id="cancel" hidden>Stop after this file</button>
@@ -117,11 +116,16 @@
           <div id="diagnostics" class="diag-card" hidden></div>
           <div id="checks"></div>
           <hr />
-          <h2>2 · Reconstruct</h2>
+          <h2>2 · Stitch photos</h2>
           <label class="mode"
-            ><input type="radio" name="mode" value="quick" checked /><span
-              ><b>Quick orthophoto</b
-              ><small>Recommended first · fast map from overlapping top-down photos</small></span
+            ><input type="radio" name="mode" value="ortho" checked /><span
+              ><b>Orthophoto</b><small>Detailed surface for a finished map · skips the 3D model</small></span
+            ></label
+          >
+          <label class="mode"
+            ><input type="radio" name="mode" value="quick" /><span
+              ><b>Quick preview</b
+              ><small>Check coverage faster using sparse points</small></span
             ></label
           >
           <label class="mode"
@@ -130,12 +134,14 @@
               ><small>Map, dense 3D cloud, textured model and surface heights</small></span
             ></label
           >
-          <div class="options-row">
+          <p id="locationMode" class="mini-note" role="status"></p>
+          <div class="options-row" id="resolutionRow">
             <label
               >Target resolution
               <select id="resolution">
-                <option value="auto" selected>Auto (recommended)</option>
-                <option value="1">1 cm/px (very sharp)</option>
+                <option value="auto" selected>Auto · source limited</option>
+                <option value="0.5">0.5 cm/px (large files)</option>
+                <option value="1">1 cm/px (fine)</option>
                 <option value="2">2 cm/px</option>
                 <option value="4">4 cm/px (fast)</option>
                 <option value="8">8 cm/px (overview)</option>
@@ -159,6 +165,7 @@
             <pre id="log"></pre>
           </details>
           <p id="stale" role="status"></p>
+          <button id="clipMap" type="button" hidden>Apply boundary to existing map</button>
           <div id="outputs"></div>
           <div id="archiveRow" class="inline archive-row" hidden>
             <small id="archiveText"></small>
@@ -182,9 +189,9 @@
                 <h2 id="mapTitle">Capture grid</h2>
                 <div id="tools" hidden>
                   <label><input id="markers" type="checkbox" checked /> Photos</label>
-                  <label><input id="pathToggle" type="checkbox" checked /> Path</label>
+                  <label><input id="pathToggle" type="checkbox" /> Path</label>
                   <label><input id="footprintsToggle" type="checkbox" /> Footprints</label>
-                  <label><input id="basemapToggle" type="checkbox" /> Basemap</label>
+                  <label><input id="basemapToggle" type="checkbox" /> Online basemap</label>
                   <button id="measureBtn" type="button" aria-pressed="false">Measure</button>
                   <button id="fit" type="button">Fit view</button>
                 </div>
@@ -196,6 +203,7 @@
                   viewBox="0 0 650 342"
                   aria-label="Illustrative capture spacing"
                 ></svg>
+                <div id="contactSheet" hidden></div>
                 <div id="map" hidden></div>
                 <img id="fallback" hidden alt="Orthophoto preview" />
                 <div id="measureBar" class="measure-bar" hidden></div>
@@ -203,6 +211,7 @@
                 <div id="legend">Illustration only · Flat ground</div>
               </div>
               <div id="stats"></div>
+              <a id="osmCredit" hidden href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
               <div id="qualityBar" class="quality-strip" hidden></div>
               <div id="georef" hidden>
                 <b id="location"></b>
@@ -263,7 +272,7 @@
               >Click a thumbnail to inspect full-size with arrow keys and quick exclude.</small
             >
           </section>
-          <section class="card planner">
+          <details class="card planner"><summary>Optional flight planning</summary>
             <div class="bar">
               <h2>Grid calculator</h2>
               <select id="preset" aria-label="Camera preset">
@@ -298,7 +307,7 @@
               >Assumes a straight-down camera over flat terrain. Trees, slopes and wind can reduce
               overlap. Check clearance independently. This guide does not control the drone.</small
             >
-          </section>
+          </details>
         </div>
       </div>
       <footer>

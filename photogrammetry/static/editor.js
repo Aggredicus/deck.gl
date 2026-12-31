@@ -229,10 +229,13 @@ export function editor({host, canvas, points, meta, inspect, save, key, initialR
     localStorage.setItem(storage, JSON.stringify(recipe));
     if (saveRecipe) {
       clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => saveRecipe(recipe), 400);
+      saveTimer = setTimeout(() => {
+        saveTimer = null;
+        saveRecipe(recipe);
+      }, 400);
     }
   }
-  function refresh() {
+  function refresh(changed = true) {
     get('low').value = recipe.low ?? '';
     get('high').value = recipe.high ?? '';
     get('noise').value = recipe.threshold;
@@ -268,7 +271,7 @@ export function editor({host, canvas, points, meta, inspect, save, key, initialR
         ? 'Filters apply to all ' + meta.total.toLocaleString() + ' points on export.'
         : 'Sample only. Rebuild with your selection in the local app.');
     get('saveEdit').disabled = !visible.length;
-    persist();
+    if (changed) persist();
     draw();
   }
   function change(next) {
@@ -362,12 +365,13 @@ export function editor({host, canvas, points, meta, inspect, save, key, initialR
       button.disabled = !visible.length;
     }
   };
-  refresh();
+  refresh(false);
   return {
     fit: () => viewer.setProps({initialViewState: {...initialViewState}}),
     close: () => {
       ticket++;
       clearTimeout(saveTimer);
+      if (saveTimer !== null) saveRecipe(recipe);
       canvas.removeEventListener('pointerdown', down, true);
       canvas.removeEventListener('pointermove', move, true);
       canvas.removeEventListener('pointerleave', leave, true);

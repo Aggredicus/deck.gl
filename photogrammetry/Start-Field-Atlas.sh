@@ -7,7 +7,7 @@ if ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 
-if ! docker image inspect field-atlas:2 >/dev/null 2>&1; then
+if ! docker image inspect field-atlas:3 >/dev/null 2>&1; then
   echo "Building Field Atlas for first use. Internet access is required."
   docker compose up --build -d --wait
 else
