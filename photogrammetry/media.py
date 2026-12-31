@@ -21,6 +21,19 @@ def sidecar(project, name):
     return project / (key + '.srt')
 
 
+def _sidecar_basename(project, name):
+    key = hashlib.sha256(Path(name).stem.casefold().encode()).hexdigest()
+    return project / ('base-' + key + '.srt')
+
+
+def resolve_sidecar(project, name):
+    """Match an SRT sidecar by relative path first, then by filename stem."""
+    exact = sidecar(project, name)
+    if exact.exists():
+        return exact
+    return _sidecar_basename(project, name)
+
+
 def telemetry(path):
     """Read explicit DJI WGS84 latitude and longitude fields. Never assume relative height."""
     if not path.exists():
@@ -31,7 +44,7 @@ def telemetry(path):
     for block in re.split(r'\n\s*\n', path.read_text(encoding='utf-8-sig', errors='replace')):
         t = re.search(r'(\d+):(\d+):(\d+)[,.](\d{3})\s*-->', block)
         fields = dict(
-            re.findall(r'\b(latitude|longitude|abs_alt)\s*:\s*([-+]?\d+(?:\.\d+)?)', block.lower())
+            re.findall(r'\b(latitude|longitude|abs_alt|rel_alt)\s*:\s*([-+]?\d+(?:\.\d+)?)', block.lower())
         )
         if not t or not {'latitude', 'longitude'} <= fields.keys():
             continue
@@ -130,10 +143,18 @@ def ingest(project, temp, name, interval, state, staging):
         times, _ = telemetry(temp)
         if not times:
             raise ValueError('No timed DJI latitude and longitude fields found.')
-        temp.replace(sidecar(project, name))
-        return {'positions': len(times)}
+        exact = sidecar(project, name)
+        temp.replace(exact)
+        base = _sidecar_basename(project, name)
+        try:
+            if base.exists():
+                base.unlink()
+            os.link(exact, base)
+        except OSError:
+            shutil.copyfile(exact, base)
+        return {'positions': len(times), 'added': 0, 'srt': True}
     sources = (
-        frames(temp, telemetry(sidecar(project, name)), interval)
+        frames(temp, telemetry(resolve_sidecar(project, name)), interval)
         if ext in VIDEO
         else [(temp, None)]
     )

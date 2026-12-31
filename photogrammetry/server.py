@@ -19,14 +19,49 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
 
-from engine import PRODUCTS, check_flight, collect, prepare
+from engine import (
+    PRODUCTS,
+    check_flight,
+    collect,
+    flight_summary,
+    parse_progress,
+    prepare,
+    validate_boundary,
+)
 
 ROOT = Path(os.environ.get('ATLAS_DATA', '/data')).resolve()
 STATIC = Path(__file__).resolve().parent / 'static'
 LOCK = threading.RLock()
 ACTIVE = {}
 IMPORTING = set()
-REVIEW = threading.Lock()
+RUN_LOCKS = {}
+
+EXTRA_FILES = {
+    'points': 'points.bin',
+    'cleaned': 'cleaned.laz',
+    'reference': 'reference.jpg',
+    'alignment': 'alignment.json',
+    'alignedmap': 'ortho.tif',
+    'alignedcloud': 'cloud.laz',
+    'alignedsurface': 'surface.tif',
+    'placement': 'placement.json',
+    'pgw': 'preview.pgw',
+    'registration': 'registration.json',
+    'dsmpreview': 'dsm-preview.png',
+    'orthoclipped': 'ortho-clipped.tif',
+    'surfaceclipped': 'surface-clipped.tif',
+    'recipe': 'edit-recipe.json',
+}
+
+
+def run_lock(folder):
+    key = str(folder)
+    with LOCK:
+        lock = RUN_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            RUN_LOCKS[key] = lock
+        return lock
 
 
 def included(state):
@@ -46,6 +81,31 @@ def reselect(state):
     selected = [p['file'] for p in included(state)]
     for run in state['runs'].values():
         run['stale'] = selected != run.get('inputs')
+
+
+def folder_bytes(path):
+    if not path.exists():
+        return 0
+    total = 0
+    for item in path.rglob('*'):
+        if item.is_file() and not item.is_symlink():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def scan_extras(folder):
+    extras = {}
+    for key, filename in EXTRA_FILES.items():
+        path = folder / filename
+        if path.exists():
+            try:
+                extras[key] = path.stat().st_size
+            except OSError:
+                pass
+    return extras
 
 
 LIMIT = 80 * 1024 * 1024
@@ -84,18 +144,41 @@ def log_tail(folder):
 
 def view(project):
     state = read(project)
-    state['errors'], state['warnings'] = check_flight(included(state))
+    sel = included(state)
+    state['errors'], state['warnings'] = check_flight(sel, planned_height=state.get('height'))
+    state['diagnostics'] = flight_summary(
+        sel, planned_height=state.get('height'), fov_deg=state.get('fov', 82.1)
+    )
+    active_dirs = set()
     for run_id, run in state['runs'].items():
-        run['log'] = log_tail(directory(project, run_id, run))
+        folder = directory(project, run_id, run)
+        active_dirs.add(folder.parent.resolve() if folder.parent.name != project.name else folder.resolve())
+        run['log'] = log_tail(folder)
+        run['progress'] = parse_progress(run['log'], run_id)
+        run['extras'] = scan_extras(folder)
+        if 'alignment' in run['extras']:
+            try:
+                run['alignmentMeta'] = json.loads((folder / 'alignment.json').read_text(encoding='utf8'))
+            except (OSError, ValueError):
+                pass
+    versions_dir = project / 'versions'
+    archive_bytes = 0
+    if versions_dir.exists():
+        for child in versions_dir.iterdir():
+            if child.is_dir() and child.resolve() not in active_dirs:
+                archive_bytes += folder_bytes(child)
+    state['archiveBytes'] = archive_bytes
     state['free'] = shutil.disk_usage(ROOT).free
     state['busy'] = bool(ACTIVE) or project in IMPORTING
+    state['activeMode'] = ACTIVE.get('mode') if ACTIVE.get('project') == project else None
     return state
 
 
-def process(project, mode, folder, inputs):
+def process(project, mode, folder, inputs, options=None):
+    options = options or {}
     result = {'status': 'failed', 'mode': mode}
     try:
-        command = prepare(project, mode, set(inputs), folder.parent)
+        command = prepare(project, mode, set(inputs), folder.parent, options=options)
         with (folder / 'process.log').open('ab') as log:
             with LOCK:
                 if ACTIVE['cancel']:
@@ -112,7 +195,8 @@ def process(project, mode, folder, inputs):
         if code:
             result['errors'] = [f'OpenDroneMap exited with code {code}. Check the processing log.']
         else:
-            result.update(collect(folder))
+            state_snap = read(project)
+            result.update(collect(folder, boundary=state_snap.get('boundary')))
             result['status'] = 'partial' if result['errors'] else 'complete'
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         result['errors'] = [str(exc)]
@@ -133,16 +217,26 @@ def process(project, mode, folder, inputs):
                 ACTIVE.clear()
 
 
-def start(project, mode):
+def start(project, mode, options=None):
+    options = options or {}
     state = read(project)
     editable(project)
-    errors, _ = check_flight(included(state))
+    errors, _ = check_flight(included(state), planned_height=state.get('height'))
     if errors:
         raise ValueError(' '.join(errors))
     if ACTIVE:
         raise ValueError('Another reconstruction is running.')
+    run_opts = {
+        'resolution': options.get('resolution', state.get('resolution', 'auto')),
+        'autoBoundary': bool(options.get('autoBoundary', state.get('autoBoundary', False))),
+    }
     previous = state['runs'].get(mode)
-    if previous and previous['status'] == 'complete' and not previous.get('stale'):
+    if (
+        previous
+        and previous['status'] == 'complete'
+        and not previous.get('stale')
+        and previous.get('options') == run_opts
+    ):
         raise ValueError('This output is already available.')
     if previous:
         state.setdefault('archive', []).append(dict(previous, mode=mode))
@@ -153,10 +247,13 @@ def start(project, mode):
         'started': time.time(),
         'dir': str(folder.relative_to(project)),
         'inputs': inputs,
+        'options': run_opts,
     }
     write(project, state)
     ACTIVE.update(project=project, mode=mode, cancel=False)
-    threading.Thread(target=process, args=(project, mode, folder, inputs), daemon=True).start()
+    threading.Thread(
+        target=process, args=(project, mode, folder, inputs, run_opts), daemon=True
+    ).start()
 
 
 def stop(project, mode):
@@ -241,21 +338,24 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError('Invalid request.')
         return data
 
-    def analyze(self, folder, run, key):
-        data = self.options()
+    def analyze(self, folder, run, key, data):
         if data.get('started') != run.get('started') or run.get('status') not in (
             'complete',
             'partial',
         ):
             raise ValueError('The active run changed. Reload this survey.')
         files = run['files']
-        if key in ('review', 'pick', 'clean') and 'cloud' in files:
+        if key in ('review', 'trace', 'pick', 'clean', 'recipe') and 'cloud' in files:
             if key == 'review':
-                return review.build(folder)
+                return review.build(folder, trace_views=False)
+            if key == 'trace':
+                return review.build(folder, trace_views=True)
             if key == 'pick':
                 return review.pick(
                     folder, int(data['index']), run['info'].get('ortho', {}).get('epsg')
                 )
+            if key == 'recipe':
+                return review.save_recipe(folder, data.get('recipe') or {})
             return review.clean(folder, data)
         if 'preview' in files:
             if key == 'compare':
@@ -265,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
                 return {'ready': True}
         raise FileNotFoundError
 
-    def bundle(self, folder, run):
+    def bundle(self, folder, run, state=None):
         """Stream ZIP64 without duplicating multi-gigabyte products on disk."""
         self.send_response(200)
         self.send_header('Content-Type', 'application/zip')
@@ -278,8 +378,43 @@ class Handler(BaseHTTPRequestHandler):
         with zipfile.ZipFile(self.wfile, 'w', allowZip64=True) as archive:
             for key in run['files']:
                 path = folder / PRODUCTS[key]
-                archive.write(path, path.name)
+                if path.exists():
+                    archive.write(path, path.name)
+            for key in ('pgw', 'registration', 'dsmpreview'):
+                path = folder / PRODUCTS[key]
+                if key not in run['files'] and path.exists():
+                    archive.write(path, path.name)
             archive.writestr('survey.json', json.dumps(run, indent=2))
+            if state is not None:
+                evidence = {
+                    'schema': 'field-atlas.evidence/1',
+                    'project': state.get('name'),
+                    'plannedHeightMetres': state.get('height'),
+                    'boundary': state.get('boundary'),
+                    'photos': [
+                        {
+                            k: p[k]
+                            for k in (
+                                'file',
+                                'name',
+                                'digest',
+                                'point',
+                                'alt',
+                                'relAlt',
+                                'pitch',
+                                'yaw',
+                                'captured',
+                                'size',
+                                'sharpness',
+                                'excluded',
+                                'seconds',
+                            )
+                            if k in p
+                        }
+                        for p in state.get('photos', [])
+                    ],
+                }
+                archive.writestr('evidence.json', json.dumps(evidence, indent=2))
 
     def route(self):
         host = self.headers.get('Host')
@@ -294,6 +429,7 @@ class Handler(BaseHTTPRequestHandler):
         if not post and path in (
             '/',
             '/app.js',
+            '/exif.js',
             '/editor.js',
             '/editor.css',
             '/style.css',
@@ -306,7 +442,40 @@ class Handler(BaseHTTPRequestHandler):
                     projects = []
                     for file in ROOT.glob('*/state.json'):
                         state = read(file.parent)
-                        projects.append({key: state[key] for key in ('id', 'name', 'created')})
+                        runs = state.get('runs', {})
+                        active_mode = (
+                            ACTIVE.get('mode') if ACTIVE.get('project') == file.parent else None
+                        )
+                        status = (
+                            'running'
+                            if active_mode
+                            else (
+                                'complete'
+                                if any(r.get('status') == 'complete' for r in runs.values())
+                                else (
+                                    'failed'
+                                    if any(
+                                        r.get('status') in ('failed', 'interrupted')
+                                        for r in runs.values()
+                                    )
+                                    else 'draft'
+                                )
+                            )
+                        )
+                        projects.append(
+                            {
+                                'id': state['id'],
+                                'name': state['name'],
+                                'created': state['created'],
+                                'height': state.get('height'),
+                                'photoCount': len(state.get('photos', [])),
+                                'hasOrtho': any(
+                                    r.get('files', {}).get('ortho') for r in runs.values()
+                                ),
+                                'status': status,
+                                'activeMode': active_mode,
+                            }
+                        )
                 return self.reply(200, sorted(projects, key=lambda p: -p['created']))
             length = int(self.headers.get('Content-Length', 0))
             if not 0 < length <= 4096:
@@ -344,12 +513,82 @@ class Handler(BaseHTTPRequestHandler):
         project = ROOT / survey
         if post and action == 'photo' and not key:
             return self.upload(project, int(self.headers.get('Content-Length', 0)))
+        if post and action == 'settings' and not key:
+            data = self.options()
+            with LOCK:
+                editable(project)
+                state = read(project)
+                if 'name' in data:
+                    name = str(data['name']).strip()
+                    if not name or len(name) > 80:
+                        raise ValueError('Survey name must be 1 to 80 characters.')
+                    state['name'] = name
+                if 'height' in data:
+                    h = float(data['height'])
+                    if not 1 <= h <= 500:
+                        raise ValueError('Height must be between 1 and 500 metres.')
+                    state['height'] = h
+                if 'fov' in data:
+                    fov = float(data['fov'])
+                    if not 15 <= fov <= 150:
+                        raise ValueError('Diagonal FOV must be between 15° and 150°.')
+                    state['fov'] = fov
+                if 'resolution' in data:
+                    res = data['resolution']
+                    if res != 'auto':
+                        res = float(res)
+                        if not 0.5 <= res <= 50:
+                            raise ValueError('Resolution must be between 0.5 and 50 cm/px.')
+                    state['resolution'] = res
+                if 'autoBoundary' in data:
+                    state['autoBoundary'] = bool(data['autoBoundary'])
+                if 'boundary' in data:
+                    state['boundary'] = (
+                        None if data['boundary'] is None else validate_boundary(data['boundary'])
+                    )
+                write(project, state)
+                return self.reply(200, view(project))
+        if post and action == 'delete' and not key:
+            with LOCK:
+                editable(project)
+                if not (project / 'state.json').exists():
+                    raise FileNotFoundError
+                shutil.rmtree(project)
+                return self.reply(200, {'deleted': survey})
+        if post and action == 'prune' and not key:
+            with LOCK:
+                editable(project)
+                state = read(project)
+                active_dirs = {
+                    (directory(project, rid, r).parent).resolve()
+                    for rid, r in state['runs'].items()
+                    if directory(project, rid, r).parent != project
+                }
+                removed = 0
+                freed = 0
+                versions = project / 'versions'
+                if versions.exists():
+                    for child in list(versions.iterdir()):
+                        if child.is_dir() and child.resolve() not in active_dirs:
+                            freed += folder_bytes(child)
+                            shutil.rmtree(child, ignore_errors=True)
+                            removed += 1
+                state['archive'] = []
+                write(project, state)
+                resp = view(project)
+                resp['pruned'] = {'runs': removed, 'bytes': freed}
+                return self.reply(200, resp)
         if post and action in MODES:
+            data = self.options()
             with LOCK:
                 run = read(project)['runs'][action]
                 folder = directory(project, action, run)
-            with REVIEW:
-                result = self.analyze(folder, run, key)
+            if key == 'compare':
+                # Avoid holding any lock during external USGS imagery requests.
+                result = self.analyze(folder, run, key, data)
+            else:
+                with run_lock(folder):
+                    result = self.analyze(folder, run, key, data)
             return self.reply(200, result)
         if post and action == 'selection':
             data = self.options()
@@ -367,25 +606,30 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, view(project))
         with LOCK:
             if post and action in ('start', 'stop') and key in MODES:
-                (start if action == 'start' else stop)(project, key)
+                if action == 'start':
+                    opts = {}
+                    raw_len = int(self.headers.get('Content-Length', 0))
+                    if raw_len > 0:
+                        parsed = json.loads(self.rfile.read(raw_len))
+                        if isinstance(parsed, dict):
+                            opts = parsed
+                    start(project, key, opts)
+                else:
+                    stop(project, key)
                 return self.reply(200, view(project))
             if not post and not action:
                 return self.reply(200, view(project))
             if not post and action in MODES:
-                run = read(project)['runs'].get(action, {})
+                state = read(project)
+                run = state['runs'].get(action, {})
                 folder = directory(project, action, run)
-                extra = {
-                    'points': 'points.bin',
-                    'cleaned': 'cleaned.laz',
-                    'reference': 'reference.jpg',
-                    'alignment': 'alignment.json',
-                    'alignedmap': 'ortho.tif',
-                    'alignedcloud': 'cloud.laz',
-                    'alignedsurface': 'surface.tif',
-                    'placement': 'placement.json',
-                }
-                if key in extra and run.get('files'):
-                    output = folder / extra[key]
+                if key == 'recipe':
+                    recipe = review.load_recipe(folder) if run else None
+                    return self.reply(200, {'recipe': recipe})
+                if key in EXTRA_FILES and run.get('files'):
+                    output = folder / EXTRA_FILES[key]
+                    if not output.exists():
+                        raise FileNotFoundError
                 elif key == 'bundle' and run.get('status') == 'complete':
                     output = None
                 elif key in PRODUCTS and key in run.get('files', {}):
@@ -395,9 +639,11 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 raise FileNotFoundError
         if output is None:
-            return self.bundle(folder, run)
+            return self.bundle(folder, run, state)
         return self.reply(
-            200, path=output, download=key not in ('preview', 'points', 'reference', 'alignment')
+            200,
+            path=output,
+            download=key not in ('preview', 'dsmpreview', 'points', 'reference', 'alignment'),
         )
 
     def do_GET(self):
