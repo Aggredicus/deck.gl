@@ -19,7 +19,7 @@ cp LICENSE "$tmp/DECK-LICENSE.txt"
   node -e "const f=require('./flight.json'); if(f.centers.length!==18||f.bounds.length!==4||require('fs').statSync('cloud.bin').size!==60000*13)process.exit(1)"
 )
 git archive --format=zip -o "$tmp/Field-Atlas.zip" HEAD LICENSE \
-  photogrammetry/{.dockerignore,.gitignore,Dockerfile,compose.yaml,README.md,PLAN.md,Start-Field-Atlas.cmd,engine.py,review.py,media.py,alignment.py,static/editor.js,static/editor.css,server.py,test_atlas.py,static/app.js,static/index.html,static/style.css}
+  photogrammetry/{.dockerignore,.gitignore,Dockerfile,compose.yaml,README.md,PLAN.md,Start-Field-Atlas.cmd,Start-Field-Atlas.sh,engine.py,review.py,media.py,alignment.py,static/editor.js,static/editor.css,static/exif.js,server.py,test_atlas.py,static/app.js,static/index.html,static/style.css}
 unzip -tq "$tmp/Field-Atlas.zip"
 for file in index.html demo.js demo.css editor.js editor.css cameras.webp brighton.webp cloud.bin flight.json DATA-LICENSE.txt DECK-LICENSE.txt deck.min.js Field-Atlas.zip; do
   test -s "$tmp/$file"

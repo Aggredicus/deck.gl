@@ -10,6 +10,12 @@
     <script type="module" src="/app.js"></script>
   </head>
   <body>
+    <div id="dropOverlay" hidden>
+      <div>
+        <strong>Drop drone photos, videos, DJI SRT or GeoJSON boundary</strong>
+        <small>Files stay local on this computer</small>
+      </div>
+    </div>
     <header>
       <div class="brand">
         <svg viewBox="0 0 40 40" width="38" aria-hidden="true">
@@ -34,21 +40,36 @@
           <p class="eyebrow">PROPERTY MAPPING</p>
           <h1 id="title">New survey</h1>
         </div>
-        <span class="chip" id="storage">Local processing</span>
+        <div class="intro-actions">
+          <span class="chip" id="storage">Local processing</span>
+          <button id="deleteSurvey" class="danger-link" hidden>Delete survey</button>
+        </div>
       </div>
       <div id="error" role="alert" hidden></div>
+      <div id="banner" class="info-banner" role="status" hidden></div>
       <div class="workspace">
         <section class="card controls">
           <h2>1 · Add media</h2>
           <div id="setup">
-            <label
-              >Survey name<input id="name" maxlength="80" placeholder="e.g. North orchard"
-            /></label>
+            <div class="meta-pair">
+              <label
+                >Survey name<input id="name" maxlength="80" placeholder="e.g. North orchard"
+              /></label>
+              <label
+                >Height AGL (m)<input
+                  id="flightHeight"
+                  type="number"
+                  min="1"
+                  max="500"
+                  step="0.5"
+                  value="32"
+              /></label>
+            </div>
             <input
               type="file"
               id="photos"
               multiple
-              accept=".jpg,.jpeg,.mp4,.mov,.m4v,.webm,.mkv,.avi,.srt"
+              accept=".jpg,.jpeg,.mp4,.mov,.m4v,.webm,.mkv,.avi,.srt,.geojson,.json"
               hidden
             />
             <button id="import">
@@ -62,12 +83,14 @@
               >
                 <path d="M4 15v5h16v-5M12 16V3m-6 6 6-6 6 6" /></svg
               ><strong>Choose photos or videos</strong
-              ><small>or drop JPEG, MP4, MOV and DJI SRT files</small>
+              ><small>or drop JPEG, MP4, MOV, DJI SRT or GeoJSON anywhere</small>
             </button>
             <input type="file" id="directory" webkitdirectory multiple hidden />
             <div class="inline">
-              <button id="folder">Add folder</button
-              ><label
+              <button id="folder">Add folder</button>
+              <button id="boundaryBtn" type="button">Add boundary</button>
+              <input type="file" id="boundaryFile" accept=".geojson,.json" hidden />
+              <label
                 >Video interval
                 <select id="interval">
                   <option value="0.5">0.5 s</option>
@@ -78,48 +101,77 @@
                 </select></label
               >
             </div>
+            <div id="boundaryInfo" class="mini-note" hidden>
+              <span id="boundaryText"></span>
+              <button id="clearBoundary" type="button">Clear</button>
+            </div>
             <small
-              >Include matching DJI subtitles for video GPS, or add overlapping geotagged
-              photos.</small
+              >Include matching DJI SRT files for video GPS. RAW (.DNG) and .HEIC files are
+              skipped.</small
             >
-            <progress id="progress" hidden></progress
-            ><button id="cancel" hidden>Stop after this file</button>
+            <progress id="progress" hidden></progress>
+            <button id="cancel" hidden>Stop after this file</button>
           </div>
           <div id="counts" hidden></div>
           <p id="upload" role="status"></p>
+          <div id="diagnostics" class="diag-card" hidden></div>
           <div id="checks"></div>
           <hr />
           <h2>2 · Reconstruct</h2>
           <label class="mode"
-            ><input type="radio" name="mode" value="quick" /><span
-              ><b>Quick orthophoto</b><small>4 cm target · sparse reconstruction</small></span
+            ><input type="radio" name="mode" value="quick" checked /><span
+              ><b>Quick orthophoto</b
+              ><small>Recommended first · fast map from overlapping top-down photos</small></span
             ></label
           >
           <label class="mode"
-            ><input type="radio" name="mode" value="full" checked /><span
+            ><input type="radio" name="mode" value="full" /><span
               ><b>Full survey</b
-              ><small
-                >2 cm target · map, dense cloud, textured model and surface heights</small
-              ></span
+              ><small>Map, dense 3D cloud, textured model and surface heights</small></span
             ></label
           >
+          <div class="options-row">
+            <label
+              >Target resolution
+              <select id="resolution">
+                <option value="auto" selected>Auto (recommended)</option>
+                <option value="1">1 cm/px (very sharp)</option>
+                <option value="2">2 cm/px</option>
+                <option value="4">4 cm/px (fast)</option>
+                <option value="8">8 cm/px (overview)</option>
+              </select></label
+            >
+            <label class="inline check-compact"
+              ><input id="autoBoundary" type="checkbox" /> Trim ragged edges</label
+            >
+          </div>
           <label class="inline"
-            ><input id="auto" type="checkbox" /> Start after a successful import</label
-          ><button class="primary" id="run" disabled>Build full survey</button>
-          <p id="phase" role="status"></p>
+            ><input id="auto" type="checkbox" /> Start after a clean import</label
+          >
+          <div id="diskWarn" class="mini-warn" hidden></div>
+          <button class="primary" id="run" disabled>Build orthophoto</button>
+          <div id="runProgress" hidden>
+            <div class="progress-bar"><div id="runProgressFill"></div></div>
+            <p id="phase" role="status"></p>
+          </div>
           <details id="logs" hidden>
             <summary>Processing log</summary>
             <pre id="log"></pre>
           </details>
           <p id="stale" role="status"></p>
           <div id="outputs"></div>
+          <div id="archiveRow" class="inline archive-row" hidden>
+            <small id="archiveText"></small>
+            <button id="pruneBtn" type="button">Clean up old builds</button>
+          </div>
         </section>
         <div class="right">
           <section class="card map">
             <div class="inline views" id="views" hidden>
-              <button id="mapTab" aria-pressed="true">Orthophoto</button
-              ><button id="cloudTab" aria-pressed="false">3D point cloud</button
-              ><button id="resetView">Fit view</button>
+              <button id="mapTab" aria-pressed="true">Orthophoto</button>
+              <button id="dsmTab" aria-pressed="false" hidden>Surface (DSM)</button>
+              <button id="cloudTab" aria-pressed="false">3D point cloud</button>
+              <button id="resetView">Fit view</button>
             </div>
             <div id="geo" hidden>
               <div id="globe"></div>
@@ -129,8 +181,12 @@
               <div class="bar">
                 <h2 id="mapTitle">Capture grid</h2>
                 <div id="tools" hidden>
-                  <label><input id="markers" type="checkbox" checked /> Photos</label
-                  ><button id="fit">Fit view</button>
+                  <label><input id="markers" type="checkbox" checked /> Photos</label>
+                  <label><input id="pathToggle" type="checkbox" checked /> Path</label>
+                  <label><input id="footprintsToggle" type="checkbox" /> Footprints</label>
+                  <label><input id="basemapToggle" type="checkbox" /> Basemap</label>
+                  <button id="measureBtn" type="button" aria-pressed="false">Measure</button>
+                  <button id="fit" type="button">Fit view</button>
                 </div>
                 <span id="sample">Spacing guide</span>
               </div>
@@ -142,15 +198,18 @@
                 ></svg>
                 <div id="map" hidden></div>
                 <img id="fallback" hidden alt="Orthophoto preview" />
+                <div id="measureBar" class="measure-bar" hidden></div>
+                <div id="scaleBar" class="scale-bar" hidden></div>
                 <div id="legend">Illustration only · Flat ground</div>
               </div>
               <div id="stats"></div>
+              <div id="qualityBar" class="quality-strip" hidden></div>
               <div id="georef" hidden>
-                <b id="location"></b
-                ><small>Camera GPS · Verify against known landmarks before measuring.</small>
+                <b id="location"></b>
+                <small>Camera GPS · Verify against known landmarks before measuring.</small>
                 <div class="inline">
-                  <button id="compare">Check aerial alignment</button
-                  ><small>Optional · sends the map extent to USGS</small>
+                  <button id="compare">Check aerial alignment</button>
+                  <small>Optional · sends the map extent to USGS</small>
                 </div>
                 <div id="comparison" role="status"></div>
                 <label id="blendLabel" hidden
@@ -158,8 +217,8 @@
                   <input type="range" id="blend" min="0" max="100" value="55"
                 /></label>
                 <div class="inline" id="matched" hidden>
-                  <label><input type="checkbox" id="correct" /> Preview suggested shift</label
-                  ><button id="align">Create aligned copies</button>
+                  <label><input type="checkbox" id="correct" /> Preview suggested shift</label>
+                  <button id="align">Create aligned copies</button>
                 </div>
                 <div id="adjusted"></div>
               </div>
@@ -176,14 +235,24 @@
                 type="search"
                 placeholder="Find a file"
                 aria-label="Find a file"
-              /><select id="filter" aria-label="Filter photos">
+              />
+              <select id="filter" aria-label="Filter photos">
                 <option value="all">All media</option>
                 <option value="gps">Missing GPS</option>
+                <option value="alt">Height outliers</option>
+                <option value="pitch">Not straight down</option>
+                <option value="blur">Soft / blurry</option>
                 <option value="video">Video frames</option>
                 <option value="excluded">Excluded</option>
               </select>
-              <button id="include">Include results</button
-              ><button id="exclude">Exclude results</button>
+              <select id="sort" aria-label="Sort photos">
+                <option value="time">Sort: capture time</option>
+                <option value="name">Sort: filename</option>
+                <option value="alt">Sort: height</option>
+                <option value="sharp">Sort: sharpest first</option>
+              </select>
+              <button id="include">Include matching</button>
+              <button id="exclude">Exclude matching</button>
             </div>
             <div id="grid"></div>
             <div class="inline">
@@ -191,14 +260,18 @@
               ><button id="next">Next →</button>
             </div>
             <small
-              >Uncheck unwanted frames before rebuilding. Open any thumbnail to inspect the
-              original.</small
+              >Click a thumbnail to inspect full-size with arrow keys and quick exclude.</small
             >
           </section>
           <section class="card planner">
             <div class="bar">
               <h2>Grid calculator</h2>
-              <span>Mini 3 · landscape 4:3</span>
+              <select id="preset" aria-label="Camera preset">
+                <option value="82.1" selected>DJI Mini 3 / 3 Pro / 4 Pro · 4:3 (82.1°)</option>
+                <option value="82.0">DJI Air 3 Wide · 4:3 (82°)</option>
+                <option value="84.0">DJI Mavic 3 Wide · 4:3 (84°)</option>
+                <option value="custom">Custom FOV</option>
+              </select>
             </div>
             <div class="fields">
               <label
@@ -233,5 +306,23 @@
         in the local projects folder.
       </footer>
     </main>
+    <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true">
+      <div class="lightbox-inner">
+        <div class="lightbox-bar">
+          <strong id="lbTitle"></strong>
+          <div class="inline">
+            <label><input type="checkbox" id="lbInclude" /> Included in build</label>
+            <a id="lbOriginal" target="_blank" rel="noopener">Open original ↗</a>
+            <button id="lbClose" type="button">Close (Esc)</button>
+          </div>
+        </div>
+        <div class="lightbox-stage">
+          <button id="lbPrev" type="button" aria-label="Previous photo">‹</button>
+          <img id="lbImg" alt="Inspected drone photo" />
+          <button id="lbNext" type="button" aria-label="Next photo">›</button>
+        </div>
+        <div id="lbMeta" class="lightbox-meta"></div>
+      </div>
+    </div>
   </body>
 </html>

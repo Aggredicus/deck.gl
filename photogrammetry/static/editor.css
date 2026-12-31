@@ -72,3 +72,20 @@
 .sources label:has(input:not(:checked)) .camera {
   opacity: 0.38;
 }
+.brush-hint {
+  font-size: 12px;
+  color: #526960;
+}
+.brush-ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 2px solid #ff6b5a;
+  background: #ff6b5a1a;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  z-index: 6;
+}
+.brush-ring[data-mode='restore'] {
+  border-color: #79e28c;
+  background: #79e28c1f;
+}

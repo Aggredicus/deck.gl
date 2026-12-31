@@ -1,30 +1,62 @@
-/** The local workstation and public sample use the same preview, tools and edit recipe. */
-export function editor({host, canvas, points, meta, inspect, save, key}) {
+/** Shared 3D point cloud reviewer and non-destructive noise editor. */
+export function editor({host, canvas, points, meta, inspect, save, key, initialRecipe, saveRecipe, onTrace}) {
   const deck = window.deck;
   host.innerHTML = `
  <div class="edit-row"><label>Point tool<select id="tool"><option value="inspect">Find photos</option><option value="remove">Erase</option><option value="restore">Restore</option></select></label>
- <label>Brush radius<select id="radius"><option value="0">One point</option><option value="0.25">25 cm</option><option value="1">1 m</option><option value="3">3 m</option><option value="10">10 m</option></select></label>
+ <label>Brush radius<select id="radius"><option value="0">One point</option><option value="0.25">25 cm</option><option value="1" selected>1 m</option><option value="3">3 m</option><option value="10">10 m</option></select></label>
  <label>Noise filter<select id="noise"><option value="256">Off</option><option value="80">Gentle</option><option value="45" selected>Automatic</option><option value="25">Strong</option></select></label>
  <label>Min Z (m)<input type="number" step="any" id="low" placeholder="Any"></label><label>Max Z (m)<input type="number" step="any" id="high" placeholder="Any"></label></div>
- <div class="edit-row"><label><input type="checkbox" id="marked" checked> Show removed in coral</label><button id="undo">Undo</button><button id="redo">Redo</button><button id="resetEdit">Clear edits</button></div>
+ <div class="edit-row"><label><input type="checkbox" id="marked" checked> Show removed in coral</label><button id="undo">Undo</button><button id="redo">Redo</button><button id="resetEdit">Clear edits</button><button id="traceBtn" hidden>Index source views</button><small class="brush-hint">Tip: Hold Shift + drag to paint Erase/Restore</small></div>
  <p id="countEdit"></p>
  <div id="trace" aria-live="polite">Click a point to inspect its contributing photos. Drag to orbit and scroll to zoom.</div>
  <div class="edit-row"><button class="export" id="saveEdit">Export cleaned ${save ? 'LAZ' : 'sample · PLY'} ↓</button><span id="saved" role="status"></span></div>`;
   const get = id => host.querySelector('#' + id);
   const storage = 'field-atlas-edit-' + key;
-  let recipe = JSON.parse(localStorage.getItem(storage) || 'null') || {
-    threshold: 45,
-    low: null,
-    high: null,
-    strokes: []
-  };
+  let recipe = initialRecipe ||
+    JSON.parse(localStorage.getItem(storage) || 'null') || {
+      threshold: 45,
+      low: null,
+      high: null,
+      strokes: []
+    };
   const undo = [],
     redo = [];
   let chosen,
     visible,
-    ticket = 0;
+    ticket = 0,
+    painting = false,
+    strokeBatch = [],
+    lastPaint = 0,
+    saveTimer = null;
+
+  // Projected brush preview ring overlay positioned over the canvas.
+  const ring = document.createElement('div');
+  ring.className = 'brush-ring';
+  ring.hidden = true;
+  canvas.style.position = 'relative';
+  canvas.append(ring);
+
+  const traceBtn = get('traceBtn');
+  if (onTrace && meta.traceStatus === 'pending') {
+    traceBtn.hidden = false;
+    traceBtn.onclick = async () => {
+      traceBtn.disabled = true;
+      traceBtn.textContent = 'Indexing views…';
+      try {
+        const updated = await onTrace();
+        meta.traceStatus = updated.traceStatus || 'ready';
+        traceBtn.hidden = true;
+        get('trace').textContent = 'Source views indexed. Click any point to see contributing photos.';
+      } catch (err) {
+        traceBtn.disabled = false;
+        traceBtn.textContent = 'Index source views';
+        get('trace').textContent = err.message;
+      }
+    };
+  }
+
   const zoom = Math.log2(
-    (Math.min(canvas.clientWidth, canvas.clientHeight) / Math.max(...meta.span)) * 0.92
+    (Math.min(canvas.clientWidth || 640, canvas.clientHeight || 420) / Math.max(...meta.span, 1)) * 0.92
   );
   const initialViewState = {
     target: [0, 0, 0],
@@ -44,37 +76,126 @@ export function editor({host, canvas, points, meta, inspect, save, key}) {
       get('trace').textContent = '3D preview needs WebGL 2. Try hardware acceleration.';
     }
   });
-  // Pick the nearest visible projected point, including on devices without GPU readback.
-  let start;
-  const down = e => {
-    start = e.isPrimary && e.button === 0 ? [e.clientX, e.clientY] : null;
-  };
-  const up = e => {
-    if (!start || !e.isPrimary || Math.hypot(start[0] - e.clientX, start[1] - e.clientY) > 5)
-      return;
-    start = null;
+
+  function pickAt(clientX, clientY, pointerType) {
     const view = viewer.getViewports()[0];
-    if (!view) return;
+    if (!view) return null;
     const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left,
-      y = e.clientY - rect.top;
-    let best,
-      dist = e.pointerType === 'touch' ? 144 : 36,
+    const x = clientX - rect.left,
+      y = clientY - rect.top;
+    let best = null,
+      dist = pointerType === 'touch' ? 144 : 36,
       depth = Infinity;
-    for (const point of get('marked').checked ? points : visible) {
+    const source = get('marked').checked ? points : visible;
+    for (let k = 0; k < source.length; k++) {
+      const point = source[k];
       const [u, v, z] = view.project(point.position);
-      const d = (u - x) ** 2 + (v - y) ** 2;
       if (z < -1 || z > 1) continue;
+      const dx = u - x,
+        dy = v - y;
+      const d = dx * dx + dy * dy;
       if (d <= 5.76 && dist <= 5.76 ? z < depth : d < dist) {
         best = point;
         dist = d;
         depth = z;
       }
     }
+    return best;
+  }
+
+  function updateRing(e) {
+    const mode = get('tool').value;
+    const radiusM = Number(get('radius').value);
+    if (mode === 'inspect' || !radiusM) {
+      ring.hidden = true;
+      return;
+    }
+    const view = viewer.getViewports()[0];
+    if (!view) return;
+    const rect = canvas.getBoundingClientRect();
+    const p1 = view.project([0, 0, 0]);
+    const p2 = view.project([radiusM, 0, 0]);
+    const pxRadius = Math.max(8, Math.min(260, Math.hypot(p2[0] - p1[0], p2[1] - p1[1])));
+    ring.hidden = false;
+    ring.style.width = `${pxRadius * 2}px`;
+    ring.style.height = `${pxRadius * 2}px`;
+    ring.style.left = `${e.clientX - rect.left}px`;
+    ring.style.top = `${e.clientY - rect.top}px`;
+    ring.dataset.mode = mode;
+  }
+
+  let start;
+  const down = e => {
+    const mode = get('tool').value;
+    if (e.isPrimary && e.button === 0 && e.shiftKey && mode !== 'inspect') {
+      painting = true;
+      strokeBatch = [];
+      e.stopPropagation();
+      const hit = pickAt(e.clientX, e.clientY, e.pointerType);
+      if (hit) applyBrush(hit, true);
+      return;
+    }
+    start = e.isPrimary && e.button === 0 ? [e.clientX, e.clientY] : null;
+  };
+  const move = e => {
+    updateRing(e);
+    if (!painting) return;
+    e.stopPropagation();
+    const now = performance.now();
+    if (now - lastPaint < 45) return;
+    lastPaint = now;
+    const hit = pickAt(e.clientX, e.clientY, e.pointerType);
+    if (hit) applyBrush(hit, true);
+  };
+  const leave = () => {
+    ring.hidden = true;
+  };
+  const up = e => {
+    if (painting) {
+      painting = false;
+      if (strokeBatch.length) {
+        change({...recipe, strokes: [...recipe.strokes, ...strokeBatch]});
+        strokeBatch = [];
+      }
+      start = null;
+      return;
+    }
+    if (!start || !e.isPrimary || Math.hypot(start[0] - e.clientX, start[1] - e.clientY) > 5) {
+      start = null;
+      return;
+    }
+    start = null;
+    const best = pickAt(e.clientX, e.clientY, e.pointerType);
     if (best) select(best);
   };
   canvas.addEventListener('pointerdown', down, true);
+  canvas.addEventListener('pointermove', move, true);
+  canvas.addEventListener('pointerleave', leave, true);
   canvas.addEventListener('pointerup', up, true);
+
+  function applyBrush(p, batch = false) {
+    const mode = get('tool').value;
+    const stroke = {i: p.i, r: Number(get('radius').value), keep: mode === 'restore'};
+    if (batch) {
+      strokeBatch.push(stroke);
+      // Preview immediate effect without pushing undo stack per frame.
+      const [x, y, z] = points[p.i].position;
+      const r2 = stroke.r * stroke.r;
+      if (!stroke.r) points[p.i].hidden = !stroke.keep;
+      else {
+        for (let k = 0; k < points.length; k++) {
+          const q = points[k];
+          const [a, b, c] = q.position;
+          if ((a - x) ** 2 + (b - y) ** 2 + (c - z) ** 2 <= r2) q.hidden = !stroke.keep;
+        }
+      }
+      visible = points.filter(pt => !pt.hidden);
+      draw();
+      return;
+    }
+    change({...recipe, strokes: [...recipe.strokes, stroke]});
+  }
+
   function draw() {
     const data = get('marked').checked ? points : visible;
     const layers = [
@@ -86,7 +207,7 @@ export function editor({host, canvas, points, meta, inspect, save, key}) {
         pointSize: 2.4,
         coordinateSystem: 'cartesian',
         material: false,
-        updateTriggers: {getColor: [recipe, chosen]}
+        updateTriggers: {getColor: [recipe, chosen, strokeBatch.length]}
       })
     ];
     if (chosen)
@@ -104,6 +225,13 @@ export function editor({host, canvas, points, meta, inspect, save, key}) {
       );
     viewer.setProps({layers});
   }
+  function persist() {
+    localStorage.setItem(storage, JSON.stringify(recipe));
+    if (saveRecipe) {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => saveRecipe(recipe), 400);
+    }
+  }
   function refresh() {
     get('low').value = recipe.low ?? '';
     get('high').value = recipe.high ?? '';
@@ -112,18 +240,23 @@ export function editor({host, canvas, points, meta, inspect, save, key}) {
     get('redo').disabled = !redo.length;
     get('saved').textContent = '';
     const {low, high, threshold} = recipe;
-    for (const p of points) {
+    for (let k = 0; k < points.length; k++) {
+      const p = points[k];
       const z = meta.center[2] + p.position[2];
       p.hidden = p.score >= threshold || (low !== null && z < low) || (high !== null && z > high);
     }
     for (const {i, r, keep} of recipe.strokes) {
+      if (!points[i]) continue;
       const [x, y, z] = points[i].position;
       if (!r) points[i].hidden = !keep;
-      else
-        for (const p of points) {
+      else {
+        const r2 = r * r;
+        for (let k = 0; k < points.length; k++) {
+          const p = points[k];
           const [a, b, c] = p.position;
-          if ((a - x) ** 2 + (b - y) ** 2 + (c - z) ** 2 <= r * r) p.hidden = !keep;
+          if ((a - x) ** 2 + (b - y) ** 2 + (c - z) ** 2 <= r2) p.hidden = !keep;
         }
+      }
     }
     visible = points.filter(p => !p.hidden);
     get('countEdit').textContent =
@@ -135,7 +268,7 @@ export function editor({host, canvas, points, meta, inspect, save, key}) {
         ? 'Filters apply to all ' + meta.total.toLocaleString() + ' points on export.'
         : 'Sample only. Rebuild with your selection in the local app.');
     get('saveEdit').disabled = !visible.length;
-    localStorage.setItem(storage, JSON.stringify(recipe));
+    persist();
     draw();
   }
   function change(next) {
@@ -148,9 +281,11 @@ export function editor({host, canvas, points, meta, inspect, save, key}) {
     chosen = p;
     const mode = get('tool').value;
     if (mode !== 'inspect') {
-      const stroke = {i: p.i, r: Number(get('radius').value), keep: mode === 'restore'};
-      change({...recipe, strokes: [...recipe.strokes, stroke]});
-    } else draw();
+      // Skip expensive camera-observation lookup while brushing noise.
+      applyBrush(p, false);
+      return;
+    }
+    draw();
     const trace = get('trace');
     const panel = document.createElement('div');
     trace.replaceChildren(panel);
@@ -165,6 +300,9 @@ export function editor({host, canvas, points, meta, inspect, save, key}) {
     get(name).onchange = () =>
       change({...recipe, [name]: get(name).value === '' ? null : Number(get(name).value)});
   get('marked').onchange = draw;
+  get('tool').onchange = () => {
+    ring.hidden = true;
+  };
   get('undo').onclick = () => {
     redo.push(recipe);
     recipe = undo.pop();
@@ -229,8 +367,12 @@ export function editor({host, canvas, points, meta, inspect, save, key}) {
     fit: () => viewer.setProps({initialViewState: {...initialViewState}}),
     close: () => {
       ticket++;
+      clearTimeout(saveTimer);
       canvas.removeEventListener('pointerdown', down, true);
+      canvas.removeEventListener('pointermove', move, true);
+      canvas.removeEventListener('pointerleave', leave, true);
       canvas.removeEventListener('pointerup', up, true);
+      ring.remove();
       viewer.finalize();
       canvas.replaceChildren();
       host.replaceChildren();
